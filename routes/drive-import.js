@@ -13,6 +13,7 @@ const {
 const fsp = require("fs").promises;
 const EventinvitesModel = require("../models/event-invite")
 const capsuleGenerateShortCode = require("../utils/capsuleGenerateShortCode");
+const { sendWhatsApp } = require('../utils/whatsappService');
 
 
 const apiKey = process.env.GOOGLE_DRIVE_API_KEY;
@@ -395,6 +396,14 @@ async function isDriveResourcePubliclyAccessible(resourceId, apiKey) {
   }
 }
 
+const WHATSAPP_TEMPLATE_BY_LINK_TYPE = {
+  teaser: "weblink_v4",
+  editedPhotos: "edited_photos_v5",
+  editedReel: "reel_v5",
+  album: "album_v5",
+  editedVideos: "editedvideo__photos_v6",
+};
+
 router.post("/add-order-drive-link", async (req, res, next) => {
   try {
     const { folderUrl, order_id, allDriveLinks: incomingDriveLinks = [], isRetry = false } = req.body;
@@ -750,7 +759,55 @@ router.post("/add-order-drive-link", async (req, res, next) => {
       }
       }
 
+    const existingLinks = order.allDriveLinks || [];
+
+    const changedLinksForWhatsApp = finalDriveLinks.filter(item => {
+      const templateName = WHATSAPP_TEMPLATE_BY_LINK_TYPE[item.linkType];
+
+      if (!templateName || !item.link) return false;
+
+      const existingItem = existingLinks.find(
+        el => el.linkType === item.linkType
+      );
+
+      if (existingItem?.link === item.link) {
+        return false;
+      }
+
+      return true;
+    });
+
+
     await OrderModel.updateOne({ order_id }, { $set: updateFields });
+
+    if (changedLinksForWhatsApp.length > 0) {
+      setImmediate(async () => {
+        for (const item of changedLinksForWhatsApp) {
+          try {
+            const templateName =
+              WHATSAPP_TEMPLATE_BY_LINK_TYPE[item.linkType];
+
+            const result = await sendWhatsApp(
+              phoneNo,
+              templateName,
+              item.link,
+              Number(order_id) + 10800
+            );
+
+            console.log(
+              `WhatsApp ${item.linkType}:`,
+              result ? "API SUCCESS" : "API FAILED"
+            );
+            
+          } catch (err) {
+            console.error(
+              `WhatsApp failed for ${item.linkType}:`,
+              err.message
+            );
+          }
+        }
+      });
+    }
 
     res.status(201).json({
       message: "Drive link added successfully",

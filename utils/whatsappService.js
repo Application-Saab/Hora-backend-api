@@ -12,8 +12,21 @@ const sendWhatsApp = async (
         : "+91" + mobile.toString();
 
     let placeholders = [];
-
-    if (templateName === "testing_capsule_3") {
+    if (templateName === "photos_selection_message__v3") {
+        placeholders = [];
+    }
+    else if (
+        [
+            "weblink_v4",
+            "edited_photos_v5",
+            "reel_v5",
+            "album_v5",
+            "editedvideo__photos_v6"
+        ].includes(templateName)
+    ) {
+        placeholders = [String(orderId), String(link)];
+    }
+    else if (templateName === "testing_capsule_3") {
         placeholders = orderId ? [String(orderId)] : [""]; 
     } else {
         placeholders = orderId
@@ -30,6 +43,11 @@ const sendWhatsApp = async (
                     templateName,
                     language: "en",
                     templateData: {
+                        ...(templateName === "photos_selection_message__v3" && {
+                            header: {
+                                type: "TEXT"
+                            }
+                        }),
                         body: {
                             placeholders
                         }
@@ -53,8 +71,22 @@ const sendWhatsApp = async (
             }
         );
 
+        console.log("DOUBLE TICK FULL RESPONSE:", {
+            templateName,
+            status: res.status,
+            response: JSON.stringify(res.data, null, 2)
+        });
+
         return true;
+
     } catch (err) {
+        console.error("DOUBLE TICK FAILED:", {
+            templateName,
+            status: err.response?.status,
+            response: err.response?.data,
+            message: err.message
+        });
+
         return false;
     }
 };

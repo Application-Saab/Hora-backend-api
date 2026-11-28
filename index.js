@@ -8,6 +8,7 @@ let bodyParser = require("body-parser");
 let fs = require("fs");
 const orderModel = require("./models/order");
 const folderModel = require("./models/folder");
+const Weblink = require("./models/weblink-images");
 const User = require('./models/user');
 const { sendWhatsApp } = require('./utils/whatsappService');
 const commonFunction = require("./store/commonFunction");
@@ -668,6 +669,224 @@ cron.schedule('0 20 * * *', async () => {
   timezone: "Asia/Kolkata"
 });
 
+const sendImageSelectionTemplates = async () => {
+  try {
+    const TEN_HOURS = 10 * 60 * 60 * 1000;
+    const now = Date.now();
+
+    const deploymentStartDate = new Date(
+      "2026-11-28T00:00:00+05:30"
+    );
+
+    const eligibleOrders = await orderModel.find({
+      type: 8,
+
+      status:1,
+
+      createdAt: {
+        $gte: deploymentStartDate
+      },
+
+      "imageUploadCounts.driveProvidedAt": {
+        $lte: new Date(now - TEN_HOURS),
+        $exists: true
+      },
+
+      $or: [
+        {
+          "call_checklist.inclusions.Album": true
+        },
+        {
+          "call_checklist.inclusions.Edited Photos": true
+        }
+      ],
+
+      "whatsappTemplateTracking.imageSelectedTemplate": {
+        $ne: true
+      }
+    });
+
+    console.log(
+      "Eligible orders found:",
+      eligibleOrders.length
+    );
+
+    for (const order of eligibleOrders) {
+      try {
+        // Find corresponding folder
+        const orderId = Number(order.order_id);
+
+        const folder = await folderModel.findOne({
+          orderId: String(orderId)
+        }).select("_id");
+
+        if (!folder) {
+          console.log(
+            "Folder not found:",
+            order.order_id
+          );
+          continue;
+        }
+
+        // Get actual WebLink image and video counts
+        const [imageCount, videoCount] = await Promise.all([
+          Weblink.countDocuments({
+            mainFolderId: folder._id,
+            type: "image"
+          }),
+
+          Weblink.countDocuments({
+            mainFolderId: folder._id,
+            type: "video"
+          })
+        ]);
+
+        const totalWeblink = imageCount + videoCount;
+
+        const totalFromDrive = Number(
+          order.imageUploadCounts?.totalFromDrive
+        );
+
+        console.log("Order:", order.order_id);
+        console.log("Image Count:", imageCount);
+        console.log("Video Count:", videoCount);
+        console.log("Total Weblink:", totalWeblink);
+        console.log("Total From Drive:", totalFromDrive);
+
+        // Match Drive and WebLink counts
+        if (
+          !Number.isFinite(totalFromDrive) ||
+          totalWeblink < totalFromDrive - 5
+        ) {
+          console.log(
+            "Count not matched. More than 5 files missing:",
+            order.order_id,
+            {
+              totalFromDrive,
+              totalWeblink,
+              missingCount: totalFromDrive - totalWeblink
+            }
+          );
+
+          continue;
+        }
+
+        // Check 10-hour condition again
+        const driveProvidedAt = new Date(
+          order.imageUploadCounts.driveProvidedAt
+        ).getTime();
+
+        if (
+          !Number.isFinite(driveProvidedAt) ||
+          driveProvidedAt <= 0 ||
+          now - driveProvidedAt <= TEN_HOURS
+        ) {
+          continue;
+        }
+
+        // Atomic claim to prevent duplicate sending
+        const claimedOrder = await orderModel.findOneAndUpdate(
+          {
+            _id: order._id,
+            "whatsappTemplateTracking.imageSelectedTemplate": {
+              $ne: true
+            }
+          },
+          [
+            {
+              $set: {
+                whatsappTemplateTracking: {
+                  $cond: [
+                    {
+                      $gt: [
+                        { $size: { $ifNull: ["$whatsappTemplateTracking", []] } },
+                        0
+                      ]
+                    },
+                    {
+                      $map: {
+                        input: "$whatsappTemplateTracking",
+                        as: "item",
+                        in: {
+                          $mergeObjects: [
+                            "$$item",
+                            { imageSelectedTemplate: true }
+                          ]
+                        }
+                      }
+                    },
+                    [
+                      {
+                        imageSelectedTemplate: true,
+                        colorCorrectedSend: false
+                      }
+                    ]
+                  ]
+                }
+              }
+            }
+          ],
+          { new: true }
+        );
+
+        if (!claimedOrder) {
+          console.log(
+            "Already claimed/sent:",
+            order.order_id
+          );
+          continue;
+        }
+
+        let sent = false;
+
+        try {
+          sent = await sendWhatsApp(
+            order.phone_no,
+            "photos_selection_message__v3"
+          );
+        } catch (error) {
+          console.error("WhatsApp API error:", error.message);
+        }
+
+        if (!sent) {
+          await orderModel.updateOne(
+            { _id: order._id },
+            {
+              $set: {
+                "whatsappTemplateTracking.0.imageSelectedTemplate": false
+              }
+            }
+          );
+
+          console.log("WhatsApp failed, retry allowed:", order.order_id);
+          continue;
+        }
+
+        console.log(
+          "Image Selection Template sent:",
+          order.order_id
+        );
+
+      } catch (error) {
+        console.error(
+          "Order processing failed:",
+          order.order_id,
+          error.message
+        );
+      }
+    }
+
+    console.log("Image Selection WhatsApp processing completed");
+
+  } catch (error) {
+    console.error(
+      "Image Selection Cron Error:",
+      error
+    );
+  }
+};
+
+
 const cleanupExpiredRawVideoClips = async () => {
   try {
     const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
@@ -739,8 +958,14 @@ const cleanupExpiredRawVideoClips = async () => {
 
 cron.schedule("0 21 * * *", async () => {
   console.log("Running Raw Video Clips Cleanup Job:", new Date());
-
+  
+try{
   await cleanupExpiredRawVideoClips();
+} catch (error) {
+  console.error("Raw Video Cleanup Error:", error);
+}
+
+  await sendImageSelectionTemplates();
 }, {
   timezone: "Asia/Kolkata"
 });

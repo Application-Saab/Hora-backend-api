@@ -367,6 +367,12 @@ router.get("/thumbnailsWithinProject", async (req, res, next) => {
 
     const enrichedFolders = folders.map(folder => ({
       ...folder,
+
+      subFolders: (folder.subFolders || []).map(subFolder => {
+        const { embedding, ...rest } = subFolder;
+        return rest;
+      }),
+
       guestDetails: (folder.viewedBy || []).map(item => {
         const userId = item.userId ? String(item.userId) : String(item);
 
@@ -383,6 +389,10 @@ router.get("/thumbnailsWithinProject", async (req, res, next) => {
 
     let query = {
       mainFolderId: { $in: folderIds },
+      $or: [
+        { status: "done" },
+        { status: { $exists: false } }
+      ]
     };
 
     if (subFolderId) {

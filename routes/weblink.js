@@ -484,6 +484,7 @@ router.get("/capsule-tracking", async (req, res) => {
             imageUploadByApp: 1,
             imageUploadTracking: 1,
             folderStatus: { $ifNull: ["$folder.status", "pending"] },
+            folderStatusReason: { $ifNull: ["$folder.statusReason", null] },
             mainFolderId: "$folder._id",
 
             counts: {

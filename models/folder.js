@@ -82,6 +82,12 @@ const FolderSchema = new mongoose.Schema(
       enum: ["processing", "done", "failed"],
       default: "processing"
     },
+
+    statusReason: {
+      type: String,
+      default: null
+    },
+    
     subFolders: [
       {
         _id: {

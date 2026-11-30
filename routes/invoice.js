@@ -160,7 +160,9 @@ router.get('/order/:orderId', async (req, res) => {
     res.json({
       data: {
         invoice,
-        image: saved && saved.image ? `${saved.image}?v=${version}` : ''
+        image: saved && saved.image
+  ? `invoice-images/${saved.image}?v=${version}`
+  : ''
       }
     });
   } catch (e) {
@@ -195,7 +197,7 @@ router.put('/order/:orderId/image', upload.single('file'), async (req, res) => {
       for (const e of ['png', 'jpg', 'webp']) {
         if (e !== ext) fs.promises.unlink(path.join(INVOICE_DIR, `invoice-${shown}.${e}`)).catch(() => {});
       }
-      image = `invoice-images/${fileName}`;
+      image = fileName;
     } else if (req.body && req.body.image) {
       // old way (only a file name) still works
       image = String(req.body.image);

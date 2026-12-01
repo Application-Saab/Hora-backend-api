@@ -759,6 +759,7 @@ router.post("/adminOrderList", async (req, res, next) => {
               orderDate: "$order_date",
               orderType: "$type",
               customerId: "$fromId",
+              currentOrderId: "$_id",
             },
             pipeline: [
               {
@@ -771,12 +772,13 @@ router.post("/adminOrderList", async (req, res, next) => {
                         $eq: ["$order_date", "$$orderDate"]
                       },
                       { $eq: ["$type", "$$orderType"] },
-                      {
-                        $eq: [
-                          { $ifNull: ["$isEmergencyOrder", false] },
-                          false
-                        ]
-                      }
+                      // {
+                      //   $eq: [
+                      //     { $ifNull: ["$isEmergencyOrder", false] },
+                      //     false
+                      //   ]
+                      // }
+                      { $ne: ["$_id", "$$currentOrderId"] },
                       // { $ne: ["$status", 2] },
                     ],
                   },

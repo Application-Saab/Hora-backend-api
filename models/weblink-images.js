@@ -97,6 +97,10 @@ const weblinkSchema = new mongoose.Schema(
       default: [],
       index: true,
     },
+    statusReason: {
+      type: String,
+      default: null
+    },
     downloadCount: { type: Number, default: 0 },
     galleryImageShareCount: { type: Number, default: 0 },
   },

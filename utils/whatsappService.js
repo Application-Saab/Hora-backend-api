@@ -21,7 +21,9 @@ const sendWhatsApp = async (
             "edited_photos_v5",
             "reel_v5",
             "album_v5",
-            "editedvideo__photos_v6"
+            "editedvideo__photos_v6",
+            "editedvideo__photos_v7",
+            "cinematic_video__photos_v8",
         ].includes(templateName)
     ) {
         placeholders = [String(orderId), String(link)];

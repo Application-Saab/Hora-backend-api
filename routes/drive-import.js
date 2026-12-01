@@ -402,6 +402,8 @@ const WHATSAPP_TEMPLATE_BY_LINK_TYPE = {
   editedReel: "reel_v5",
   album: "album_v5",
   editedVideos: "editedvideo__photos_v6",
+  droneShoot: "editedvideo__photos_v7",
+  cinematicVideo:"cinematic_video__photos_v8",
 };
 
 router.post("/add-order-drive-link", async (req, res, next) => {

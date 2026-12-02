@@ -826,7 +826,10 @@ const sendImageSelectionTemplates = async () => {
               }
             }
           ],
-          { new: true }
+          {
+            new: true,
+            updatePipeline: true
+          }
         );
 
         if (!claimedOrder) {
@@ -842,7 +845,9 @@ const sendImageSelectionTemplates = async () => {
         try {
           sent = await sendWhatsApp(
             order.phone_no,
-            "photos_selection_message__v3"
+            "photos_selection_message__v3",
+            null,
+            order.order_id + 10800,
           );
         } catch (error) {
           console.error("WhatsApp API error:", error.message);

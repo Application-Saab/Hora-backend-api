@@ -673,6 +673,7 @@ router.post("/adminOrderList", async (req, res, next) => {
       driveLinkStatus,
       emergencyOrderStatus,
       customProduct,
+      photographyLocation,
     } = req.body;
 
     // Build the query object
@@ -703,6 +704,14 @@ router.post("/adminOrderList", async (req, res, next) => {
     if (order_taken_by) finder.order_taken_by = order_taken_by;
     if (online_phone_no) finder.online_phone_no = online_phone_no;
     if (order_locality) finder.order_locality = order_locality;
+    if (
+      Array.isArray(photographyLocation) &&
+      photographyLocation.length > 0
+    ) {
+      finder.$or = photographyLocation.map((location) => ({
+        [`call_checklist.photographyLocation.${location}`]: true
+      }));
+    }
     if (toId) finder.toId = toId;
     if (userReviewRatingArray && userReviewRatingArray.length > 0) {
       finder.userReviewRatingArray = { $in: userReviewRatingArray };

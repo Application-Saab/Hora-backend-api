@@ -180,25 +180,54 @@ router.get("/venues-public-list", async (req, res, next) => {
     // City Filter
     if (city) {
       const escapedCity = city.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      query.city = { $regex: escapedCity, $options: "i" };
+      query.city = { $regex: `^${escapedCity}$`, $options: "i" };
     }
 
-    // Locality filter
+    // Multi-Select Locality Filter
     if (locality) {
-      const escapedLocality = locality.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      query.locality = { $regex: escapedLocality, $options: "i" };
+      const localityList = Array.isArray(locality)
+        ? locality
+        : String(locality).split(",");
+
+      const cleanedLocalities = localityList
+        .map((loc) => String(loc).trim())
+        .filter(Boolean);
+
+      if (cleanedLocalities.length === 1) {
+        const escaped = cleanedLocalities[0].replace(
+          /[.*+?^${}()|[\]\\]/g,
+          "\\$&"
+        );
+        query.locality = { $regex: escaped, $options: "i" };
+      } else if (cleanedLocalities.length > 1) {
+        const regexList = cleanedLocalities.map(
+          (loc) =>
+            new RegExp(loc.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
+        );
+        query.locality = { $in: regexList };
+      }
     }
 
     // Venuetype filter
     if (venueType) {
-      const venueTypesArray = venueType.split(",").map((v) => v.trim());
-      query.venueType = { $in: venueTypesArray };
+      const venueTypesArray = venueType
+        .split(",")
+        .map((v) => v.trim())
+        .filter(Boolean);
+      if (venueTypesArray.length > 0) {
+        query.venueType = { $in: venueTypesArray };
+      }
     }
 
     // Event type filter
     if (eventType) {
-      const eventTypesArray = eventType.split(",").map((e) => e.trim());
-      query.eventTypes = { $in: eventTypesArray };
+      const eventTypesArray = eventType
+        .split(",")
+        .map((e) => e.trim())
+        .filter(Boolean);
+      if (eventTypesArray.length > 0) {
+        query.eventTypes = { $in: eventTypesArray };
+      }
     }
 
     // Guest capacity filter
@@ -253,7 +282,6 @@ router.get("/venues-public-list", async (req, res, next) => {
           "hallType",
           "startingPrice",
           "createdAt",
-          ""
         ].join(" ")
       )
       .sort({ createdAt: -1 })

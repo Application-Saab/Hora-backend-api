@@ -708,9 +708,14 @@ router.post("/adminOrderList", async (req, res, next) => {
       Array.isArray(photographyLocation) &&
       photographyLocation.length > 0
     ) {
-      finder.$or = photographyLocation.map((location) => ({
-        [`call_checklist.photographyLocation.${location}`]: true
-      }));
+      finder.$or = photographyLocation.flatMap((location) => [
+        {
+          [`call_checklist.photographyLocation.${location}`]: true
+        },
+        {
+          [`call_checklist.locationType.${location}`]: true
+        }
+      ]);
     }
     if (toId) finder.toId = toId;
     if (userReviewRatingArray && userReviewRatingArray.length > 0) {

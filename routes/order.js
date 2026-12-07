@@ -448,6 +448,7 @@ const createEventCapsuleFolder = async (order) => {
         const orderId = order.order_id;
         const phoneNo = order.phone_no;
         const eventDate = order.order_date;
+        const eventName = order.eventName;
 
         const eventInvite = await EventinvitesModel.findOne({
             orderId: Number(orderId)
@@ -479,6 +480,8 @@ const createEventCapsuleFolder = async (order) => {
             status: "processing",
             shortCode,
             eventDate: eventDate,
+            isNewLink: true,
+            eventName,
         });
 
         await folder.save();

@@ -13,7 +13,7 @@ const { sendWhatsApp } = require('./utils/whatsappService');
 const commonFunction = require("./store/commonFunction");
 const sharp = require("sharp");
 const cron = require("node-cron");
-const { runManualVenuePackageSync } = require("./store/import-venue-packages");
+const { runPackageSync } = require("./store/import-venue-packages");
 const { router: leadsRoutes, syncLeadsFromSheet } = require("./routes/leads");
 const axios = require("axios")
 const InvoiceRoutes = require("./routes/invoice");
@@ -149,7 +149,7 @@ cron.schedule(
   "10 0 * * *",
   async () => {
     console.log("Running Package Sync Cron");
-    await runManualVenuePackageSync();
+    await runPackageSync();
   },
   {
     scheduled: true,
@@ -157,10 +157,10 @@ cron.schedule(
   },
 );
 
-setTimeout(async()=>{
-  console.log("Running Package Sync Cron")
-  await runManualVenuePackageSync()
-}, 1.5 * 60 * 1000);
+// setTimeout(async()=>{
+//   console.log("Running Package Sync Cron")
+//   await runPackageSync()
+// }, 1.5 * 60 * 1000);
 
 async function runSupplierPerformance() {
   try {

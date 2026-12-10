@@ -124,6 +124,11 @@ allDriveLinks: {
     enum: ["admin", "self"],
     default: null,
   },
+
+  reviewReasons: {
+    type: [String],
+    default: []
+  },
 }, {
     strict: false,
     timestamps: true

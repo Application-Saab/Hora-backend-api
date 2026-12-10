@@ -1131,4 +1131,157 @@ router.post("/delete-image", async (req, res, next) => {
   }
 });
 
+router.get("/design-images", async (req, res, next) => {
+  try {
+    const page = Math.max(parseInt(req.query.page) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit) || 10, 1), 100);
+    const skip = (page - 1) * limit;
+
+    const { orderId } = req.query;
+    const designName = (req.query.designName || "").trim();
+
+    // Multiple item names
+    const itemNames = req.query.itemNames
+      ? req.query.itemNames
+        .split(",")
+        .map(item => item.trim())
+        .filter(Boolean)
+      : [];
+
+    const match = {};
+
+    // Filter by Order ID
+    if (orderId) {
+      const numericOrderId = Number(orderId);
+
+      if (Number.isNaN(numericOrderId)) {
+        return res.status(400).json({
+          error: true,
+          message: "Invalid Order ID"
+        });
+      }
+
+      match.order_id = numericOrderId;
+    }
+
+    // Filter by Design Name
+    if (designName) {
+      // Escape special regex characters
+      const escapedName = designName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+      const decorations = await decorationModel.find({
+        name: {
+          $regex: escapedName,
+          $options: "i"
+        }
+      }).select("_id").lean();
+
+      const decorationIds = decorations.map(item => item._id);
+
+      // Match both ObjectId and string IDs
+      const decorationIdValues = decorationIds.flatMap(id => [
+        id,
+        id.toString()
+      ]);
+
+      match.items = {
+        $in: decorationIdValues
+      };
+    }
+
+    const itemFilter = itemNames.length
+      ? { $in: ["$$image.k", itemNames] }
+      : true;
+
+    const pipeline = [
+      { $match: match },
+
+      {
+        $project: {
+          _id: 1,
+          order_id: 1,
+
+          itemsVerified: "$call_checklist.itemsVerified",
+          itemsUnverified: "$call_checklist.itemsUnverified",
+
+          verifiedImages: {
+            $filter: {
+              input: {
+                $objectToArray: {
+                  $ifNull: [
+                    "$call_checklist.itemsVerifiedImages",
+                    {}
+                  ]
+                }
+              },
+              as: "image",
+              cond: itemFilter
+            }
+          },
+
+          unverifiedImages: {
+            $filter: {
+              input: {
+                $objectToArray: {
+                  $ifNull: [
+                    "$call_checklist.itemsUnverifiedImages",
+                    {}
+                  ]
+                }
+              },
+              as: "image",
+              cond: itemFilter
+            }
+          }
+        }
+      },
+
+      {
+        $match: {
+          $or: [
+            { "verifiedImages.0": { $exists: true } },
+            { "unverifiedImages.0": { $exists: true } }
+          ]
+        }
+      },
+
+      {
+        $facet: {
+          metadata: [
+            { $count: "total" }
+          ],
+          data: [
+            { $sort: { _id: -1 } },
+            { $skip: skip },
+            { $limit: limit }
+          ]
+        }
+      }
+    ];
+
+    const result = await orderModel.aggregate(pipeline);
+
+    const data = result[0]?.data || [];
+    const total = result[0]?.metadata[0]?.total || 0;
+
+    return res.status(200).json({
+      error: false,
+      status: 200,
+      message: "Design images fetched successfully",
+      data,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit)
+      }
+    });
+
+  } catch (err) {
+    console.error("GET DESIGN IMAGES ERROR:", err);
+    next(err);
+  }
+});
+
+
 module.exports = router;

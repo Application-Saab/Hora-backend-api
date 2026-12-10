@@ -38,6 +38,9 @@ async function deleteFromS3(key) {
   await s3.deleteObject(params).promise();
 }
 
+// AGE: sirf digits, max 3 (jaise "25")
+const cleanAge = (age) => String(age ?? "").replace(/\D/g, "").slice(0, 3);
+
 const eventGuestSchema = Joi.object({
   userId: Joi.string()
     .required()
@@ -82,6 +85,7 @@ router.post("/create-event-invite", async (req, res, next) => {
       googleMapLink,
       fromInternational,
       orderId,
+      age,
     } = req.body;
 
     if (!mongoose.Types.ObjectId.isValid(userId)) {
@@ -135,6 +139,8 @@ router.post("/create-event-invite", async (req, res, next) => {
       wonderland_id: counter.sequenceValue,
 
       shortCode,
+
+      age: age !== undefined ? cleanAge(age) : "",
     });
 
     try {
@@ -270,7 +276,7 @@ router.get("/event-invites/:id", async (req, res, next) => {
 
     const invite = await EventInvite.findById(id)
       .select(
-        "userId eventType hostName eventDate eventTime location googleMapLink externalTemplateImageUrl subFolders names addresses dates times shortCode fromInternational orderId",
+        "userId eventType hostName eventDate eventTime location googleMapLink externalTemplateImageUrl subFolders names addresses dates times shortCode fromInternational orderId age",
       )
       .lean();
 
@@ -736,6 +742,7 @@ router.put("/event-invites/:id", async (req, res, next) => {
       addresses,
       dates,
       times,
+      age,
     } = req.body;
 
     // Check if first event
@@ -778,6 +785,10 @@ router.put("/event-invites/:id", async (req, res, next) => {
 
     if (googleMapLink !== undefined) {
       existing.googleMapLink = googleMapLink;
+    }
+
+    if (age !== undefined) {
+      existing.age = cleanAge(age);
     }
 
     // Update names

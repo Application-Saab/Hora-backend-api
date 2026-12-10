@@ -13,6 +13,7 @@ const eventInviteSchema = new mongoose.Schema(
     eventDate: { type: String, default: "" },
     eventTime: { type: String, default: "" },
     location: { type: String, default: "" },
+    age: { type: String, default: "", trim: true },
     wonderland_id: { type: Number },
     externalTemplateImageKey: { type: String },
     externalTemplateImageUrl: { type: String },

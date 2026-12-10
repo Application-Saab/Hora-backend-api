@@ -30,7 +30,7 @@ const uploadSingle = multer({
 const deleteFileWithRetry = async (filePath, retries = 3, delay = 100) => {
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
-      await fs.unlinkSync(filePath);
+      await fs.promises.unlink(filePath);
       console.log(`Successfully deleted file: ${filePath}`);
       return;
     } catch (err) {
@@ -42,33 +42,47 @@ const deleteFileWithRetry = async (filePath, retries = 3, delay = 100) => {
         console.error(
           `Failed to delete file ${filePath} after ${retries} attempts`,
         );
-        return; // Don't throw error to avoid interrupting the response
+        return;
       }
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
 };
 
-// =============================================
-// UPLOAD IMAGE TO S3 HELPER
-// Uploads file to AWS S3
-// Supports folder-based structure in S3
-// =============================================
+const syncVenueMinGuestCapacity = async (venueId) => {
+  if (!venueId) return;
+
+  const minPkg = await VenuePackage.findOne({
+    venueId,
+    packageStatus: { $ne: 3 },
+    maxGuests: { $gt: 0 },
+  })
+    .sort({ maxGuests: 1 })
+    .select("maxGuests")
+    .lean();
+
+  const newMinCapacity =
+    minPkg && typeof minPkg.maxGuests === "number" ? minPkg.maxGuests : 0;
+
+  await Venues.updateOne(
+    { _id: venueId },
+    { $set: { minGuestCapacity: newMinCapacity } },
+  );
+};
+
+// Upload image to s3
 const uploadImageToS3 = async (
   filePath,
   fileName,
   userId,
   venueId,
   mimeType,
-  folderId = null, // ✅ NEW
+  folderId = null,
   folderName = "venue-images",
 ) => {
   const params = {
     Bucket: S3_BUCKET,
-
-    // ✅ UPDATED PATH (supports folders)
     Key: `${folderName}/${userId}/${venueId}/${folderId || "general"}/${fileName}`,
-
     Body: fs.createReadStream(filePath),
     ContentType: mimeType,
   };
@@ -76,7 +90,7 @@ const uploadImageToS3 = async (
   return await s3.upload(params).promise();
 };
 
-// Helper: Delete image from S3
+// Delete image from S3
 async function deleteFromS3(key) {
   if (!key) return;
   const params = {
@@ -86,9 +100,7 @@ async function deleteFromS3(key) {
   await s3.deleteObject(params).promise();
 }
 
-// =============================================
 // CREATE PACKAGE
-// =============================================
 router.post(
   "/create-package",
   (req, res, next) => {
@@ -96,7 +108,6 @@ router.post(
       if (err) {
         return sendResponse(res, 400, true, err.message);
       }
-
       next();
     });
   },
@@ -162,7 +173,7 @@ router.post(
         packageAddons,
         tag,
         packageFeatures,
-        packageCategoriesTags
+        packageCategoriesTags,
       });
 
       if (req.file) {
@@ -172,8 +183,6 @@ router.post(
           req.file.path.replace(/\.(png|jpg|jpeg)$/i, "") + ".webp";
 
         await generateTemplateThumbnail(req.file.path, webpPath);
-
-        const venue = await Venues.findById(venueId);
 
         const uploadResult = await uploadImageToS3(
           webpPath,
@@ -186,7 +195,6 @@ router.post(
         );
 
         packageData.packageImageUrl = uploadResult.Location;
-
         packageData.packageImageKey = uploadResult.Key;
 
         await packageData.save();
@@ -196,6 +204,8 @@ router.post(
           deleteFileWithRetry(webpPath),
         ]);
       }
+
+      await syncVenueMinGuestCapacity(venueId);
 
       return res.status(201).json({
         error: false,
@@ -402,32 +412,22 @@ router.put(
           : packageCategoriesTags;
 
       if (title !== undefined) packageData.title = title;
-
       if (subTitle !== undefined) packageData.subTitle = subTitle;
-
       if (discountedPrice !== undefined)
         packageData.discountedPrice = discountedPrice;
-
       if (actualPrice !== undefined) packageData.actualPrice = actualPrice;
-
       if (maxGuests !== undefined) packageData.maxGuests = maxGuests;
-
       if (parsedPackageItems !== undefined)
         packageData.packageItems = parsedPackageItems;
-
       if (parsedPackageAddons !== undefined)
         packageData.packageAddons = parsedPackageAddons;
-
       if (parsedPackageFeatures !== undefined)
         packageData.packageFeatures = parsedPackageFeatures;
-
       if (parsedPackageCategoriesTags !== undefined) {
         packageData.packageCategoriesTags = parsedPackageCategoriesTags;
       }
-
       if (packageStatus !== undefined)
         packageData.packageStatus = packageStatus;
-
       if (tag !== undefined) packageData.tag = tag;
 
       if (req.file) {
@@ -455,7 +455,6 @@ router.put(
         );
 
         packageData.packageImageUrl = uploadResult.Location;
-
         packageData.packageImageKey = uploadResult.Key;
 
         await Promise.all([
@@ -465,6 +464,10 @@ router.put(
       }
 
       const updated = await packageData.save();
+
+      if (maxGuests !== undefined || packageStatus !== undefined) {
+        await syncVenueMinGuestCapacity(packageData.venueId);
+      }
 
       return res.status(200).json({
         error: false,

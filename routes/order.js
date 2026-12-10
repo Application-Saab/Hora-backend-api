@@ -448,6 +448,7 @@ const createEventCapsuleFolder = async (order) => {
         const orderId = order.order_id;
         const phoneNo = order.phone_no;
         const eventDate = order.order_date;
+        const eventName = order.eventName;
 
         const eventInvite = await EventinvitesModel.findOne({
             orderId: Number(orderId)
@@ -479,6 +480,8 @@ const createEventCapsuleFolder = async (order) => {
             status: "processing",
             shortCode,
             eventDate: eventDate,
+            isNewLink: true,
+            eventName,
         });
 
         await folder.save();
@@ -2870,47 +2873,63 @@ router.put("/edit-call-checklist/:orderId", async (req, res, next) => {
 
 // DELETE TEH UPLOAD CALLCHECKLIST IMAGE 
 router.post("/delete-callchecklist-image", async (req, res, next) => {
-  try {
-    const { orderId, imageName, itemKey } = req.body;
+    try {
+        const { orderId, imageName, itemKey, imageField } = req.body;
 
-    if (!orderId || !imageName || !itemKey) {
-      return res.status(400).json({ message: "orderId, imageName and itemKey are required" });
+        if (!orderId || !imageName || !itemKey || !imageField) {
+            return res.status(400).json({
+                message: "orderId, imageName, itemKey and imageField are required"
+            });
+        }
+
+        // Allow only these two image fields
+        if (!["itemsVerifiedImages", "itemsUnverifiedImages"].includes(imageField)) {
+            return res.status(400).json({
+                message: "Invalid imageField"
+            });
+        }
+
+        const order = await orderModel.findById(orderId);
+
+        if (!order || !order.call_checklist) {
+            return res.status(404).json({
+                message: "Order or checklist not found"
+            });
+        }
+
+        // Get images from selected field
+        const images = order.call_checklist[imageField]?.[itemKey] || [];
+
+        const updatedImages = images.filter(img => img !== imageName);
+
+        // Update selected image field
+        order.call_checklist[imageField][itemKey] = updatedImages;
+
+        order.markModified(`call_checklist.${imageField}`);
+
+        await order.save();
+
+        // Delete file from uploads folder
+        const filePath = path.join(process.cwd(), "uploads", imageName);
+
+        if (fs.existsSync(filePath)) {
+            fs.unlinkSync(filePath);
+        }
+
+        return res.json({
+            success: true,
+            message: "Image deleted successfully from checklist & server",
+            orderId,
+            itemKey,
+            imageName,
+            imageField
+        });
+
+    } catch (err) {
+        console.error("DELETE CALL CHECKLIST IMAGE ERROR", err);
+        error.isPublic = true;
+        next(error);
     }
-
-    //  Delete file from uploads folder
-    const filePath = path.join(process.cwd(), "uploads", imageName);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-    }
-
-    // Remove image from itemsVerifiedImages in MongoDB
-    const order = await orderModel.findById(orderId);
-    if (!order || !order.call_checklist?.itemsVerifiedImages) {
-      return res.status(404).json({ message: "Order or checklist not found" });
-    }
-
-    const images = order.call_checklist.itemsVerifiedImages[itemKey] || [];
-    const updatedImages = images.filter(img => img !== imageName);
-
-    // Important: Update and markModified
-    order.call_checklist.itemsVerifiedImages[itemKey] = updatedImages;
-    order.markModified('call_checklist.itemsVerifiedImages');
-
-    await order.save();
-
-    return res.json({
-      success: true,
-      message: "Image deleted successfully from checklist & server",
-      orderId,
-      itemKey,
-      imageName
-    });
-
-  } catch (err) {
-    console.error("DELETE CALL CHECKLIST IMAGE ERROR", err);
-    error.isPublic = true;
-    next(error);
-  }
 });
 
 // PUT /api/order/updateImageTags  (images on website, not on the website)

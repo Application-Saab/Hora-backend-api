@@ -82,6 +82,12 @@ const FolderSchema = new mongoose.Schema(
       enum: ["processing", "done", "failed"],
       default: "processing"
     },
+
+    statusReason: {
+      type: String,
+      default: null
+    },
+    
     subFolders: [
       {
         _id: {
@@ -133,6 +139,11 @@ const FolderSchema = new mongoose.Schema(
     shareCapsuleCount: {
       type: Number,
       default: 0,
+    },
+
+    isNewLink: {
+      type: Boolean,
+      default: false,
     },
 
     eventDate: { type: Date, default: '' },

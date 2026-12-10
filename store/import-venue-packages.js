@@ -1,3 +1,5 @@
+// // // Script that handles minmum guest count as per their package's minimum guest count
+
 const mongoose = require("mongoose");
 const Venues = require("../models/party-venue");
 const VenuePackage = require("../models/venue-packages");
@@ -273,6 +275,29 @@ async function getOrCreateItem(itemTitle, categoryTitle, foodType) {
   }
 }
 
+// ================== UPDATE VENUE MIN GUEST CAPACITY ==================
+async function updateVenueMinGuestCapacity(venueId) {
+  // Find the package with the lowest maxGuests (> 0) among all active packages of this venue
+  const minPkg = await VenuePackage.findOne({
+    venueId: venueId,
+    packageStatus: { $ne: 3 },
+    maxGuests: { $gt: 0 },
+  })
+    .sort({ maxGuests: 1 })
+    .select("maxGuests")
+    .lean();
+
+  if (minPkg && typeof minPkg.maxGuests === "number") {
+    await Venues.updateOne(
+      { _id: venueId },
+      { $set: { minGuestCapacity: minPkg.maxGuests } }
+    );
+    console.log(
+      `   👥 Updated Venue minGuestCapacity to ${minPkg.maxGuests}`
+    );
+  }
+}
+
 // create new package
 async function createNewPackage({
   venue,
@@ -348,6 +373,9 @@ async function createNewPackage({
 
   stats.packages.created++;
   console.log(`   ✅ Created new package successfully in DB`);
+
+  // 5. Recalculate & update venue's minGuestCapacity from all its packages
+  await updateVenueMinGuestCapacity(venue._id);
 }
 
 async function syncPackages() {
@@ -393,7 +421,7 @@ async function syncPackages() {
         continue;
       }
 
-      //If not exist create new
+      // If not exist create new
       await createNewPackage({
         venue,
         venueName,

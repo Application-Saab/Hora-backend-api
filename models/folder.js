@@ -141,6 +141,11 @@ const FolderSchema = new mongoose.Schema(
       default: 0,
     },
 
+    isNewLink: {
+      type: Boolean,
+      default: false,
+    },
+
     eventDate: { type: Date, default: '' },
 
     galleryFolders: [

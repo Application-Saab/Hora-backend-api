@@ -1,4 +1,5 @@
-const axios = require('axios');
+
+const axios = require("axios");
 
 const sendWhatsApp = async (
     mobile,
@@ -6,40 +7,72 @@ const sendWhatsApp = async (
     link,
     orderId = null
 ) => {
+    try {
+        let formatted = mobile.toString().startsWith("+91")
+            ? mobile.toString()
+            : "+91" + mobile.toString();
 
-    let formatted = mobile.toString().startsWith("+91")
-        ? mobile.toString()
-        : "+91" + mobile.toString();
+        let placeholders = [];
 
-    let placeholders = [];
+        if (templateName === "photos_selection_message__v3") {
+            placeholders = [];
 
-    if (templateName === "testing_capsule_3") {
-        placeholders = orderId ? [String(orderId)] : [""]; 
-    } else {
-        placeholders = orderId
-            ? [String(orderId), link]
-            : [link];
-    }
+            if (!orderId) {
+                throw new Error(
+                    "Order ID required for photos selection template"
+                );
+            }
+        }
+        else if (
+            [
+                "weblink_v4",
+                "edited_photos_v5",
+                "reel_v5",
+                "album_v5",
+                "editedvideo__photos_v6",
+                "editedvideo__photos_v7",
+                "cinematic_video__photos_v8",
+            ].includes(templateName)
+        ) {
+            placeholders = [String(orderId), String(link)];
+        }
+        else if (templateName === "testing_capsule_3") {
+            placeholders = orderId ? [String(orderId)] : [""];
+        }
+        else {
+            placeholders = orderId
+                ? [String(orderId), link]
+                : [link];
+        }
 
-    const payload = {
-        messages: [
-            {
-                from: "+917338584828",
-                to: formatted,
-                content: {
-                    templateName,
-                    language: "en",
-                    templateData: {
-                        body: {
-                            placeholders
-                        }
+        const templateData = {
+            body: {
+                placeholders
+            }
+        };
+
+        // Only photos selection template needs this header
+        if (templateName === "photos_selection_message__v3") {
+            templateData.header = {
+                type: "TEXT",
+                placeholder: String(orderId)
+            };
+        }
+
+        const payload = {
+            messages: [
+                {
+                    from: "+917338584828",
+                    to: formatted,
+                    content: {
+                        templateName,
+                        language: "en",
+                        templateData
                     }
                 }
-            }
-        ]
-    };
+            ]
+        };
 
-    try {
         const res = await axios.post(
             "https://public.doubletick.io/whatsapp/message/template",
             payload,
@@ -53,8 +86,22 @@ const sendWhatsApp = async (
             }
         );
 
+        console.log("DOUBLE TICK FULL RESPONSE:", {
+            templateName,
+            status: res.status,
+            response: JSON.stringify(res.data, null, 2)
+        });
+
         return true;
+
     } catch (err) {
+        console.error("DOUBLE TICK FAILED:", {
+            templateName,
+            status: err.response?.status,
+            response: err.response?.data,
+            message: err.message
+        });
+
         return false;
     }
 };

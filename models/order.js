@@ -72,6 +72,18 @@ const orderSchema = new mongoose.Schema({
     type: [String],
     default: []
   },
+  whatsappTemplateTracking: [
+    {
+      imageSelectedTemplate: {
+        type: Boolean,
+        default: false
+      },
+      colorCorrectedSend: {
+        type: Boolean,
+        default: false
+      }
+    }
+  ],
 allDriveLinks: {
   type: [
     {

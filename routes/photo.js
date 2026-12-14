@@ -557,7 +557,7 @@ const templateMulter = multer({
     destination: function (req, file, cb) {
       let uploadPath;
 
-      if (file.fieldname === "bgImage") {
+      if (file.fieldname === "bgImage" || file.fieldname === "bgVideo") {
         uploadPath = path.join(
           __dirname,
           "../uploads/templates"
@@ -586,6 +586,18 @@ const templateMulter = multer({
       cb(null, `${Date.now()}-${baseName}${ext}`);
     },
   }),
+  
+  limits: { fileSize: 100 * 1024 * 1024 }, // 100MB (bgVideo ke liye)
+  fileFilter: (req, file, cb) => {
+    if (
+      file.fieldname === "bgVideo" &&
+      !file.mimetype.startsWith("video/") &&
+      !/\.mp4$/i.test(file.originalname)
+    ) {
+      return cb(new Error("bgVideo must be an mp4 video"));
+    }
+    cb(null, true);
+  },
 });
 // Upload new templates
 router.post(
@@ -593,6 +605,7 @@ router.post(
   templateMulter.fields([
     { name: "previewImage", maxCount: 1 },
     { name: "bgImage", maxCount: 1 },
+    { name: "bgVideo", maxCount: 1 },
   ]),
   async (req, res, next) => {
     let previewFilePath = null;
@@ -603,6 +616,7 @@ router.post(
       const { category, ...configs } = req.body;
       const previewFile = req.files?.previewImage?.[0];
       const bgFile = req.files?.bgImage?.[0];
+      const bgVideoFile = req.files?.bgVideo?.[0];
 
       if (!previewFile || !category) {
         return res.status(400).json({
@@ -652,6 +666,10 @@ router.post(
         configs.bgImageName = bgFile.filename;
       }
 
+      // === Background Video (mp4) ===
+      // client ka bheja naam use nahi karte: server ka unique filename hi save hota hai
+      configs.bgVideoName = bgVideoFile ? bgVideoFile.filename : "";
+
       // Save to Database
       const savedTemplate = await TemplateMaster.create({
         fileName: previewFile.originalname,
@@ -664,7 +682,7 @@ router.post(
         mimeType: mime
       });
 
-      // === Safe Cleanup with delay ===
+      // === Safe Cleanup with delay ==a=
       setTimeout(() => {
         try {
           if (previewFilePath && fs.existsSync(previewFilePath)) {
@@ -701,6 +719,7 @@ router.put(
   templateMulter.fields([
     { name: "previewImage", maxCount: 1 },
     { name: "bgImage", maxCount: 1 },
+    { name: "bgVideo", maxCount: 1 },
   ]),
   async (req, res, next) => {
     let previewFilePath = null;
@@ -713,6 +732,7 @@ router.put(
 
       const previewFile = req.files?.previewImage?.[0];
       const bgFile = req.files?.bgImage?.[0];
+      const bgVideoFile = req.files?.bgVideo?.[0];
       // Validate Template
       const template = await TemplateMaster.findById(id);
       if (!template) {
@@ -849,6 +869,35 @@ router.put(
 
         // Save new bg image name
         updateData["configs.bgImageName"] = bgFile.filename;
+      }
+
+      // Background Video Update (mp4)
+      const removeOldVideoFile = (name) => {
+        if (!name) return;
+        const oldVideoPath = path.join(templateUploadPath, path.basename(name));
+        try {
+          if (fs.existsSync(oldVideoPath)) fs.unlinkSync(oldVideoPath);
+        } catch (deleteErr) {
+          console.warn("Old bg video delete failed:", deleteErr.message);
+        }
+      };
+
+      if (bgVideoFile) {
+        // naya video aaya
+        if (!fs.existsSync(bgVideoFile.path)) {
+          throw new Error("Background video was not uploaded properly");
+        }
+        removeOldVideoFile(template.configs?.bgVideoName);
+        updateData["configs.bgVideoName"] = bgVideoFile.filename;
+      } else if (newConfigsFromBody.bgVideoName === "") {
+        // builder mein "Remove video" dabaya (ya template mein video thi hi nahi)
+        removeOldVideoFile(template.configs?.bgVideoName);
+        updateData["configs.bgVideoName"] = "";
+      } else if (template.configs?.bgVideoName) {
+        // video nahi badli: client ke bheje naam par bharosa nahi, DB wala naam hi rakho
+        updateData["configs.bgVideoName"] = template.configs.bgVideoName;
+      } else {
+        delete updateData["configs.bgVideoName"];
       }
 
       // Final DB Update

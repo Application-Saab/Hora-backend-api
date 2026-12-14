@@ -17,6 +17,8 @@ const eventInviteSchema = new mongoose.Schema(
     wonderland_id: { type: Number },
     externalTemplateImageKey: { type: String },
     externalTemplateImageUrl: { type: String },
+    externalTemplateVideoKey: { type: String, default: null },
+    externalTemplateVideoUrl: { type: String, default: null },
     googleMapLink: { type: String, default: "" },
     fromInternational: { type: String, default: "" },
     names: {

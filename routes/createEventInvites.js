@@ -27,6 +27,9 @@ const { s3, S3_BUCKET } = require("../utils/awsConfigs");
 const { getIO } = require("../socket");
 const { CustomResponse } = require("../store/commonFunction");
 const generateUniqueShortCode = require("../utils/generateUniqueShortCode");
+const sharp = require("sharp"); // POSTER: high quality webp ke liye
+// VIDEO: server par ffmpeg se video banana (utils/externalTemplateVideo.js)
+const { startVideoCompose } = require("../utils/externalTemplateVideo");
 
 // Helper: Delete image from S3
 async function deleteFromS3(key) {
@@ -276,7 +279,8 @@ router.get("/event-invites/:id", async (req, res, next) => {
 
     const invite = await EventInvite.findById(id)
       .select(
-        "userId eventType hostName eventDate eventTime location googleMapLink externalTemplateImageUrl subFolders names addresses dates times shortCode fromInternational orderId age",
+        // VIDEO: externalTemplateVideoStatus bhi bhejo (processing / ready / failed)
+        "userId eventType hostName eventDate eventTime location googleMapLink externalTemplateImageUrl externalTemplateVideoUrl externalTemplateVideoStatus subFolders names addresses dates times shortCode fromInternational orderId age",
       )
       .lean();
 
@@ -449,6 +453,7 @@ router.get("/event-invites/all/:userId", async (req, res, next) => {
           eventDate: 1,
           eventRole: 1,
           externalTemplateImageUrl: 1,
+          externalTemplateVideoUrl: 1,
           guests: 1,
         },
       },
@@ -480,7 +485,7 @@ router.get("/event-invites-and-capsules/:userId", async (req, res, next) => {
         hostName: { $exists: true, $ne: "" },
       })
         .select(
-          "_id userId orderId hostName eventDate externalTemplateImageUrl createdAt"
+          "_id userId orderId hostName eventDate externalTemplateImageUrl externalTemplateVideoUrl createdAt"
         )
         .lean(),
 
@@ -517,7 +522,7 @@ router.get("/event-invites-and-capsules/:userId", async (req, res, next) => {
             hostName: { $exists: true, $ne: "" },
           })
             .select(
-              "_id userId orderId hostName eventDate externalTemplateImageUrl createdAt"
+              "_id userId orderId hostName eventDate externalTemplateImageUrl externalTemplateVideoUrl createdAt"
             )
             .lean()
         : [];
@@ -653,6 +658,7 @@ router.get("/event-invites-and-capsules/:userId", async (req, res, next) => {
         hostName: inv.hostName,
         eventDate: inv.eventDate,
         externalTemplateImageUrl: inv.externalTemplateImageUrl,
+        externalTemplateVideoUrl: inv.externalTemplateVideoUrl,
         eventRole: inv.eventRole,
         dataType: "invite",
         guests: guestsByEventMap.get(String(inv._id)) || [],
@@ -1116,10 +1122,16 @@ const storage = multer.diskStorage({
   },
 });
 
-const uploadSingle = multer({
+// external-template: "image" (poster png) + optional "overlay" (text layer png, video template ke liye)
+// + optional "video" (purana flow, agar kabhi browser se bani video aaye)
+const uploadExternalTemplate = multer({
   storage,
   limits: { fileSize: 100 * 1024 * 1024 },
-}).single("image");
+}).fields([
+  { name: "image", maxCount: 1 },
+  { name: "overlay", maxCount: 1 },
+  { name: "video", maxCount: 1 },
+]);
 
 const uploadSingle2 = multer({
   storage,
@@ -1562,7 +1574,7 @@ const deleteFileWithRetry = async (filePath, retries = 3, delay = 100) => {
 router.put(
   "/event-invites/external-template/:eventId",
   (req, res, next) => {
-    uploadSingle(req, res, (err) => {
+    uploadExternalTemplate(req, res, (err) => {
       if (err) return sendResponse(res, 400, true, err.message);
       next();
     });
@@ -1574,8 +1586,11 @@ router.put(
         return sendResponse(res, 400, true, "Invalid event ID");
       }
 
-      const file = req.file;
+      const file = req.files?.image?.[0];
+      const videoFile = req.files?.video?.[0];
+      const overlayFile = req.files?.overlay?.[0];
       const userId = req.body.userId;
+      const templateId = req.body.templateId;
 
       // Validate userId
       if (!userId || !mongoose.Types.ObjectId.isValid(userId)) {
@@ -1587,7 +1602,7 @@ router.put(
       if (!existing) return sendResponse(res, 404, true, "Invite not found");
 
       // If no file is provided and not clearing, return error
-      if (!file && req.body.clearImage !== "true") {
+      if (!file && !videoFile && req.body.clearImage !== "true") {
         return sendResponse(
           res,
           400,
@@ -1626,7 +1641,11 @@ router.put(
           const webpPath =
             file.path.replace(/\.(png|jpeg|jpg)$/i, "") + ".webp";
 
-          await generateTemplateThumbnail(file.path, webpPath);
+          // QUALITY: generateTemplateThumbnail resize / kam quality karta tha.
+          // Ab full size par high quality webp (95), chroma subsampling off (text ke kinare saaf)
+          await sharp(file.path)
+            .webp({ quality: 95, effort: 5, smartSubsample: true })
+            .toFile(webpPath);
 
           const uploadResult = await uploadImageToS3(
             webpPath,
@@ -1654,9 +1673,6 @@ router.put(
           { eventId },
           { roomProfileUrl: finalUrl },
         );
-
-        // Cleanup original file
-        await deleteFileWithRetry(file.path);
       } else if (req.body.clearImage === "true") {
         // Clear image
         if (existing.externalTemplateImageKey) {
@@ -1667,7 +1683,74 @@ router.put(
         }
       }
 
+      // ================= VIDEO =================
+      let videoJob = null; // server par video banana hai to iski details
+
+      if (videoFile) {
+        // (purana flow) browser se bani hui video aayi
+        if (!videoFile.mimetype.startsWith("video/")) {
+          return sendResponse(res, 400, true, "video field must be a video file");
+        }
+
+        if (existing.externalTemplateVideoKey) {
+          await deleteFromS3(existing.externalTemplateVideoKey);
+        }
+
+        const videoName = `external-template-video-${Date.now()}${
+          path.extname(videoFile.originalname) || ".mp4"
+        }`;
+
+        const videoUpload = await uploadImageToS3(
+          videoFile.path,
+          videoName,
+          userId,
+          eventId,
+          videoFile.mimetype,
+          "event-invites",
+        );
+
+        existing.externalTemplateVideoUrl = videoUpload.Location;
+        existing.externalTemplateVideoKey = videoUpload.Key;
+        existing.externalTemplateVideoStatus = "ready";
+        existing.externalTemplateVideoJobId = null;
+      } else if (overlayFile && templateId && mongoose.Types.ObjectId.isValid(templateId)) {
+        // (naya flow) text layer PNG aayi: video server par background mein banegi
+        if (existing.externalTemplateVideoKey) {
+          await deleteFromS3(existing.externalTemplateVideoKey);
+        }
+        const jobId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        existing.externalTemplateVideoUrl = null;
+        existing.externalTemplateVideoKey = null;
+        existing.externalTemplateVideoStatus = "processing";
+        existing.externalTemplateVideoJobId = jobId;
+
+        videoJob = {
+          eventId,
+          userId,
+          templateId,
+          jobId,
+          width: Number(req.body.videoWidth) || 1080,
+          height: Number(req.body.videoHeight) || 1920,
+        };
+      } else if (file || req.body.clearImage === "true") {
+        // naya image bina video ke aaya (ya clear): purani video hata do
+        if (existing.externalTemplateVideoKey) {
+          await deleteFromS3(existing.externalTemplateVideoKey);
+        }
+        existing.externalTemplateVideoUrl = null;
+        existing.externalTemplateVideoKey = null;
+        existing.externalTemplateVideoStatus = null;
+        existing.externalTemplateVideoJobId = null;
+      }
+
       const updated = await existing.save();
+
+      // DB save hone ke BAAD video job shuru (await nahi, response turant jayega)
+      if (videoJob) {
+        // overlay temp file finally mein delete hogi, isliye abhi memory mein padh lo
+        const overlayBuffer = await fs.promises.readFile(overlayFile.path);
+        startVideoCompose({ ...videoJob, overlayBuffer });
+      }
 
       return sendResponse(
         res,
@@ -1679,6 +1762,16 @@ router.put(
     } catch (err) {
       err.isPublic = true;
       next(err);
+    } finally {
+      // success ho ya error, multer ki temp files (image + video + overlay) hamesha delete hon
+      const tempFiles = [
+        ...(req.files?.image || []),
+        ...(req.files?.video || []),
+        ...(req.files?.overlay || []),
+      ];
+      for (const f of tempFiles) {
+        if (f?.path) await deleteFileWithRetry(f.path); // 3 retry, 100ms delay
+      }
     }
   },
 );

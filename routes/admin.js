@@ -809,6 +809,12 @@ router.post("/adminOrderList", async (req, res, next) => {
                       //   ]
                       // }
                       { $ne: ["$_id", "$$currentOrderId"] },
+                      {
+                        $eq: [
+                          { $ifNull: ["$isEmergencyOrder", false] },
+                          false
+                        ]
+                      }
                       // { $ne: ["$status", 2] },
                     ],
                   },

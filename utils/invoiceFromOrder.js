@@ -17,6 +17,9 @@ const TERMS = [
 
 const ID_OFFSET = 10800;
 
+// Document number prefix: proforma = PRO-, invoice = INV-
+const DOC_PREFIX = { proforma: 'PRO-', invoice: 'INV-' };
+
 // Order types (same list the app uses). The item title becomes e.g. "Decoration Services Delhi".
 const ORDER_TYPES = {
   1: 'Decoration',
@@ -67,9 +70,12 @@ const htmlToLines = html =>
     .map(s => s.replace(/^\s*[-•]\s*/, '').trim())
     .filter(Boolean);
 
-// extra = { address, decorations }  (looked up by the route: order.addressId and order.items[].itemId)
+// extra = { address, decorations, type }
+//   address / decorations: looked up by the route
+//   type: 'proforma' (default) | 'invoice'  -> only changes the document number here
 function buildInvoice(order, customer, invoiceDate = new Date(), extra = {}) {
   const displayId = Number(order.order_id) + ID_OFFSET;
+  const docType = extra.type === 'invoice' ? 'invoice' : 'proforma';
   const address = extra.address || null;
   // Decorations: already inside the order (items[].decoration) and/or looked up by the route.
   const decoById = new Map();
@@ -112,8 +118,9 @@ function buildInvoice(order, customer, invoiceDate = new Date(), extra = {}) {
   const addressLine = addressText(address || g(order, 'billing_address', 'address', 'order_address', 'delivery_address'));
 
   return {
-    invoiceNo: 'INV-' + displayId,
-    invoiceDate, // the day the invoice was created, passed in by the route
+    type: docType,
+    invoiceNo: DOC_PREFIX[docType] + displayId,
+    invoiceDate, // the day this document was created, passed in by the route
     businessRegNo: COMPANY.businessRegNo,
     pan: COMPANY.pan,
     billedBy: { name: COMPANY.name, address: COMPANY.address, email: COMPANY.email, phone: COMPANY.phone },

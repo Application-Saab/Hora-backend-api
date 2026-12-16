@@ -141,7 +141,12 @@ const FolderSchema = new mongoose.Schema(
       default: 0,
     },
 
-    isNewLink: {
+    zoomInCount: {
+      type: Number,
+      default: 0,
+    },
+
+    isNewOneLink: {
       type: Boolean,
       default: false,
     },

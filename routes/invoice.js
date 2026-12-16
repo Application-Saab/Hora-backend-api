@@ -26,6 +26,12 @@ const parseId = v => {
   return Number.isInteger(n) && n > ID_OFFSET ? n : null;
 };
 
+// ?type=invoice -> 'invoice', anything else (or missing) -> 'proforma'  (purane calls na tootein)
+const typeOf = req => (req.query.type === 'invoice' ? 'invoice' : 'proforma');
+
+// Image file names. Proforma ka naam purana hi hai (invoice-<id>.png) taaki saved images chalti rahein.
+const baseName = (type, shown) => (type === 'invoice' ? `final-invoice-${shown}` : `invoice-${shown}`);
+
 // Finds an already-registered model that has all the given fields (works whatever the model is named).
 const modelWithPaths = (...paths) => {
   const name = mongoose.modelNames().find(n => paths.every(p => mongoose.model(n).schema.path(p)));
@@ -76,8 +82,9 @@ async function findProducts(order) {
 
 // Builds the invoice data from the order + customer + address + products.
 // Returns null if the order is not found.
-// invoiceDate = the day the invoice was created (NOT the order's createdAt).
-async function loadInvoice(shown, invoiceDate) {
+// invoiceDate = the day this document (proforma or invoice) was created.
+// type = 'proforma' | 'invoice'  (decides the document number, e.g. PRO-10801 / INV-10801)
+async function loadInvoice(shown, invoiceDate, type = 'proforma') {
   const internal = shown - ID_OFFSET;
   // order_id can be a number or a string
   const order = await Order.findOne({ order_id: { $in: [internal, String(internal)] } }).lean();
@@ -91,7 +98,7 @@ async function loadInvoice(shown, invoiceDate) {
     findProducts(order)
   ]);
 
-  return buildInvoice(order, customer, invoiceDate, { address, decorations });
+  return buildInvoice(order, customer, invoiceDate, { address, decorations, type });
 }
 
 // GET /api/invoices/debug/:orderId  (development only)
@@ -105,7 +112,7 @@ router.get('/debug/:orderId', async (req, res) => {
     if (!order) return res.status(404).json({ message: 'Order not found' });
 
     const products = await findProducts(order);
-    const invoice = await loadInvoice(shown, new Date());
+    const invoice = await loadInvoice(shown, new Date(), typeOf(req));
     res.json({
       orderType: order.type,
       items: order.items,
@@ -120,7 +127,7 @@ router.get('/debug/:orderId', async (req, res) => {
   }
 });
 
-// GET /api/invoices?q=   -> saved invoices (search: customer name, order id, invoice no)
+// GET /api/invoices?q=   -> saved invoices (search: customer name, order id, proforma no, invoice no)
 router.get('/', async (req, res) => {
   try {
     const q = (req.query.q || '').trim();
@@ -130,11 +137,12 @@ router.get('/', async (req, res) => {
       filter.$or = [
         { customerName: rx },
         { invoiceNo: rx },
+        { finalInvoiceNo: rx },
         { $expr: { $regexMatch: { input: { $toString: '$orderId' }, regex: esc(q) } } }
       ];
     }
     const docs = await InvoiceImage.find(filter)
-      .select('orderId invoiceNo customerName total invoiceDate createdAt updatedAt')
+      .select('orderId invoiceNo finalInvoiceNo finalImage customerName total invoiceDate finalInvoiceDate createdAt updatedAt')
       .sort({ createdAt: -1 }).limit(100).lean();
     res.json({ data: docs });
   } catch (e) {
@@ -142,27 +150,36 @@ router.get('/', async (req, res) => {
   }
 });
 
-// GET /api/invoices/order/:orderId   -> { invoice, image }
+// GET /api/invoices/order/:orderId?type=proforma|invoice   -> { invoice, image }
+// Sirf data deta hai, koi record NAHI banata.
 router.get('/order/:orderId', async (req, res) => {
   try {
     const shown = parseId(req.params.orderId);
     if (!shown) return res.status(400).json({ message: 'Enter a valid Order ID' });
+    const type = typeOf(req);
+    const isInvoice = type === 'invoice';
 
-    // Saved invoice keeps its original date; a brand-new one gets today's date.
     const saved = await InvoiceImage.findOne({ orderId: shown }).lean();
-    const invoiceDate = saved ? (saved.invoiceDate || saved.createdAt) : new Date();
 
-    const invoice = await loadInvoice(shown, invoiceDate);
+    // Saved document keeps its original date; a brand-new one gets today's date.
+    const savedDate = saved
+      ? (isInvoice ? saved.finalInvoiceDate : (saved.invoiceDate || saved.createdAt))
+      : null;
+    const invoiceDate = savedDate || new Date();
+
+    const invoice = await loadInvoice(shown, invoiceDate, type);
     if (!invoice) return res.status(404).json({ message: 'No order found for this Order ID' });
 
+    const file = saved && (isInvoice ? saved.finalImage : saved.image);
     // Same file name is overwritten on "Regenerate", so ?v= stops the browser showing the old image.
-    const version = saved && saved.updatedAt ? new Date(saved.updatedAt).getTime() : 0;
+    const stamp = saved && (isInvoice ? saved.finalImageAt : saved.updatedAt);
+    const version = stamp ? new Date(stamp).getTime() : 0;
+
     res.json({
       data: {
+        type,
         invoice,
-        image: saved && saved.image
-  ? `invoice-images/${saved.image}?v=${version}`
-  : ''
+        image: file ? `invoice-images/${file}?v=${version}` : ''
       }
     });
   } catch (e) {
@@ -170,22 +187,38 @@ router.get('/order/:orderId', async (req, res) => {
   }
 });
 
-// PUT /api/invoices/order/:orderId/image
-// multipart field "file" = the PNG. Saved as uploads/invoice-images/invoice-<orderId>.png
-// Same order -> same file name, so "Regenerate" overwrites the old image (no duplicates).
+// PUT /api/invoices/order/:orderId/image?type=proforma|invoice
+// multipart field "file" = the PNG.
+//   proforma -> uploads/invoice-images/invoice-<orderId>.png        (purana naam)
+//   invoice  -> uploads/invoice-images/final-invoice-<orderId>.png
+// Invoice tabhi ban sakta hai jab us order ka proforma pehle save ho chuka ho.
 router.put('/order/:orderId/image', upload.single('file'), async (req, res) => {
   try {
     const shown = parseId(req.params.orderId);
     if (!shown) return res.status(400).json({ message: 'Enter a valid Order ID' });
+    const type = typeOf(req);
+    const isInvoice = type === 'invoice';
 
-    const inv = await loadInvoice(shown, new Date());
+    const existing = await InvoiceImage.findOne({ orderId: shown }).lean();
+
+    // ek proforma ka ek invoice: pehle proforma zaroori hai
+    if (isInvoice && !(existing && existing.image)) {
+      return res.status(400).json({ message: 'Create the proforma invoice first' });
+    }
+
+    const docDate = isInvoice
+      ? (existing.finalInvoiceDate || new Date())
+      : ((existing && existing.invoiceDate) || new Date());
+
+    const inv = await loadInvoice(shown, docDate, type);
     if (!inv) return res.status(404).json({ message: 'No order found for this Order ID' });
 
     let image = '';
     if (req.file) {
       const ext = req.file.mimetype.includes('png') ? 'png'
         : req.file.mimetype.includes('webp') ? 'webp' : 'jpg';
-      const fileName = `invoice-${shown}.${ext}`;
+      const base = baseName(type, shown);
+      const fileName = `${base}.${ext}`;
       const finalPath = path.join(INVOICE_DIR, fileName);
       const tmpPath = `${finalPath}.${Date.now()}.tmp`;
 
@@ -193,9 +226,9 @@ router.put('/order/:orderId/image', upload.single('file'), async (req, res) => {
       await fs.promises.writeFile(tmpPath, req.file.buffer);
       await fs.promises.rename(tmpPath, finalPath);
 
-      // if the extension changed (png -> jpg), remove the old file
+      // if the extension changed (png -> jpg), remove the old file of the SAME type only
       for (const e of ['png', 'jpg', 'webp']) {
-        if (e !== ext) fs.promises.unlink(path.join(INVOICE_DIR, `invoice-${shown}.${e}`)).catch(() => {});
+        if (e !== ext) fs.promises.unlink(path.join(INVOICE_DIR, `${base}.${e}`)).catch(() => {});
       }
       image = fileName;
     } else if (req.body && req.body.image) {
@@ -204,6 +237,15 @@ router.put('/order/:orderId/image', upload.single('file'), async (req, res) => {
       if (!/^(invoice-images\/)?[\w.-]+\.(png|jpg|jpeg|webp)$/i.test(image)) {
         return res.status(400).json({ message: 'Invalid image file name' });
       }
+    }
+
+    let doc;
+    if (isInvoice) {
+      const set = { finalInvoiceNo: inv.invoiceNo };
+      if (!existing.finalInvoiceDate) set.finalInvoiceDate = docDate; // date fixed at creation
+      if (image) { set.finalImage = image; set.finalImageAt = new Date(); }
+      doc = await InvoiceImage.findOneAndUpdate({ orderId: shown }, { $set: set }, { new: true });
+      return res.json({ data: { orderId: doc.orderId, type, image: doc.finalImage, invoiceDate: doc.finalInvoiceDate } });
     }
 
     const set = {
@@ -215,12 +257,12 @@ router.put('/order/:orderId/image', upload.single('file'), async (req, res) => {
     };
     if (image) set.image = image;
 
-    const doc = await InvoiceImage.findOneAndUpdate(
+    doc = await InvoiceImage.findOneAndUpdate(
       { orderId: shown },
       { $set: set, $setOnInsert: { invoiceDate: new Date() } }, // date fixed at creation
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
-    res.json({ data: { orderId: doc.orderId, image: doc.image, invoiceDate: doc.invoiceDate } });
+    res.json({ data: { orderId: doc.orderId, type, image: doc.image, invoiceDate: doc.invoiceDate } });
   } catch (e) {
     res.status(500).json({ message: e.message });
   }

@@ -480,7 +480,7 @@ const createEventCapsuleFolder = async (order) => {
             status: "processing",
             shortCode,
             eventDate: eventDate,
-            isNewLink: true,
+            isNewOneLink: true,
             eventName,
         });
 

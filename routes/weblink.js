@@ -485,6 +485,7 @@ router.get("/capsule-tracking", async (req, res) => {
             imageUploadTracking: 1,
             folderStatus: { $ifNull: ["$folder.status", "pending"] },
             folderStatusReason: { $ifNull: ["$folder.statusReason", null] },
+            zoomInCount: { $ifNull: ["$folder.zoomInCount", 0] },
             mainFolderId: "$folder._id",
 
             counts: {
@@ -500,6 +501,7 @@ router.get("/capsule-tracking", async (req, res) => {
               faceRecognitionCount: "$faceRecognitionCount",
               otherSubFoldersCount: "$otherSubFoldersCount",
               totalViews: "$totalViews",
+              zoomInCount: "$zoomInCount",
               totalClicks: "$totalClicks",
 
               firstDeviceType: "$firstDeviceType",
@@ -1910,6 +1912,36 @@ router.get("/download-s3-video", async (req, res) => {
         message: "Video download failed",
       });
     }
+  }
+});
+
+router.post("/track/zoom-in/:folderId", async (req, res) => {
+  try {
+    const { folderId } = req.params;
+
+    const updated = await Folder.findByIdAndUpdate(
+      folderId,
+      { $inc: { zoomInCount: 1 } },
+      { new: true, select: "zoomInCount" }
+    );
+
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        message: "Folder not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      zoomInCount: updated.zoomInCount,
+    });
+  } catch (err) {
+    console.error("Zoom in count error:", err);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error",
+    });
   }
 });
 

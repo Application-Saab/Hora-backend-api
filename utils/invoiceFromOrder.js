@@ -1,6 +1,6 @@
 const COMPANY = {
   name: 'HORA SERVICES',
-  address: '454, Ranka Colony Main, Muniventkatappa Layout, Bilekahalli, Bengaluru, Karnataka, Bangalore, India - 560076',
+  address: '1st Floor, Next Cowork Space, Above Tata Star Bazar, Ranka Colony Rd, Munivenkatppa Layout, BTM Layout 2nd Stage, Bilekahalli, Bengaluru, Karnataka 560076, Ranka Colony Main, Muniventkatappa Layout, Bilekahalli, Bengaluru, Karnataka, Bangalore, India - 560076',
   email: 'dev@horaservices.com',
   phone: '+91 73385 84826',
   businessRegNo: 'BHOP23011758008171',

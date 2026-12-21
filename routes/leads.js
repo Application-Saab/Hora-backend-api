@@ -4,6 +4,7 @@ const fs = require("fs");
 const express = require("express");
 const router = express.Router();
 const Order = require("../models/order");
+const User = require("../models/user");
 const CallLog = require('../models/callLogs');
 const Team = require("../models/team");
 const {
@@ -1598,13 +1599,35 @@ router.post('/upsert-order-details', async (req, res) => {
     }
 });
 
+function resolveLeadType({ isInstaGramLead, source, isExistingUser }) {
+    if (Boolean(isInstaGramLead)) {
+        return "instagram";
+    }
+
+    const normalizedSource = String(source || "").trim().toLowerCase();
+
+    if (
+        normalizedSource === "whatapp login user" ||
+        normalizedSource === "whatsapp login user"
+    ) {
+        return "whatapp login user";
+    }
+
+        if (Boolean(isExistingUser)) {
+            return "website login user";
+        }
+
+    return "other";
+}
+
 
 router.post('/upsert-source-date', async (req, res) => {
     try {
         const {
             customerPhone,
             source,
-            customerCreatedDate
+            customerCreatedDate,
+            isInstaGramLead = false,
         } = req.body;
 
         if (!customerPhone) {
@@ -1613,15 +1636,35 @@ router.post('/upsert-source-date', async (req, res) => {
 
         const sanitizedPhone = sanitizePhone(customerPhone);
 
-        const lead = await upsertLead(
+            const existingLead = await Lead.findOne(
+                { phoneNumber: sanitizedPhone },
+                        { source: 1 }
+                ).sort({ createdAt: -1 }).lean();
+
+                    const existingUser = await User.findOne(
+                       { phone: sanitizedPhone },
+                            { _id: 1 }
+                      ).lean();
+        
+        const leadSourceToCheck = existingLead?.source || source;
+
+
+
+       const setFields = {
+ phoneNumber: sanitizedPhone,
+                  leadType: resolveLeadType({
+ isInstaGramLead,
+                          source: leadSourceToCheck,
+                        isExistingUser: Boolean(existingUser),
+                     }),
+           };
+        if (source !== undefined && source !== "") setFields.source = source;
+      if (customerCreatedDate !== undefined && customerCreatedDate !== "") {
+              setFields.date = customerCreatedDate;
+      }
+          const lead = await upsertLead(
             { phoneNumber: sanitizedPhone },
-            {
-                $set: {
-                    phoneNumber: sanitizedPhone,
-                    source: source,
-                    date: customerCreatedDate
-                }
-            }
+              { $set: setFields }
         );
 
         res.status(200).json({

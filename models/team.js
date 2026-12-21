@@ -9,6 +9,8 @@ const inactivePeriodSchema = new mongoose.Schema(
     { _id: true }
 );
 
+const ALLOWED_TAGS = ["tech", "agent", "support"];
+
 const teamSchema = new mongoose.Schema(
     {
         name: {
@@ -24,6 +26,12 @@ const teamSchema = new mongoose.Schema(
         alternativeNumber: {
             type: Number,
             default: 0,
+        },
+
+        role: {
+            type: String,
+            enum: ALLOWED_TAGS,
+            default: "support",
         },
 
         dob: {

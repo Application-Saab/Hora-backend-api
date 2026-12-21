@@ -7,6 +7,8 @@ const Order = require("../models/order");
 const User = require("../models/user");
 const CallLog = require('../models/callLogs');
 const Team = require("../models/team");
+const Attendance = require("../models/attendence");
+const axios = require("axios");
 const {
     computePriority,
     comparePriority,
@@ -1599,84 +1601,581 @@ router.post('/upsert-order-details', async (req, res) => {
     }
 });
 
+// function resolveLeadType({ isInstaGramLead, source, isExistingUser }) {
+//     if (Boolean(isInstaGramLead)) {
+//         return "instagram";
+//     }
+
+//     const hasSource = Boolean(String(source || "").trim());
+
+//     if (hasSource || Boolean(isExistingUser)) {
+//         return "website login user";
+//     }
+
+//     return "other";
+// }
+
+
+// function getTodayIST() {
+//     const nowIST = new Date(
+//         new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" })
+//     );
+//     const yyyy = nowIST.getFullYear();
+//     const mm = String(nowIST.getMonth() + 1).padStart(2, "0");
+//     const dd = String(nowIST.getDate()).padStart(2, "0");
+//     const dayName = nowIST
+//         .toLocaleDateString("en-US", { weekday: "long" })
+//         .toLowerCase();
+
+//     return { dateStr: `${yyyy}-${mm}-${dd}`, dayName };
+// }
+
+// function isAgentAvailableToday(agent, dateStr, dayName) {
+//     if (agent.weekOff && agent.weekOff.trim().toLowerCase() === dayName) {
+//         return false;
+//     }
+
+//     const inInactivePeriod = (agent.inactivePeriods || []).some((period) => {
+//         if (!period?.from) return false;
+//         return period.from <= dateStr && (!period.to || period.to >= dateStr);
+//     });
+
+//     return !inInactivePeriod;
+// }
+
+// async function getAvailableAgents() {
+//     const { dateStr, dayName } = getTodayIST();
+
+//     const agents = await Team.find({
+//         role: "agent",
+//         isActive: true,
+//         number: { $gt: 0 },
+//     })
+//         .sort({ _id: 1 })
+//         .lean();
+
+//     if (!agents.length) return [];
+
+//     const leaves = await Attendance.find({
+//         memberId: { $in: agents.map((a) => a._id) },
+//         date: dateStr,
+//         status: { $in: ["Absent", "Leave", "Holiday"] },
+//     })
+//         .select("memberId")
+//         .lean();
+
+//     const unavailableIds = new Set(leaves.map((l) => String(l.memberId)));
+
+//     return agents.filter(
+//         (agent) =>
+//             !unavailableIds.has(String(agent._id)) &&
+//             isAgentAvailableToday(agent, dateStr, dayName)
+//     );
+// }
+
+// async function pickNextAgentByBucket(leadType) {
+//     const availableAgents = await getAvailableAgents();
+//     if (!availableAgents.length) return null;
+
+//     const bucketFilter =
+//         leadType === "instagram"
+//             ? { leadType: "instagram", agent_phone: { $exists: true, $ne: "" } }
+//             : { leadType: { $ne: "instagram" }, agent_phone: { $exists: true, $ne: "" } };
+
+//     const lastLead = await Lead.findOne(bucketFilter, { agent_phone: 1 })
+//         .sort({ updatedAt: -1, _id: -1 })
+//         .lean();
+
+//     const lastPhoneDigits = String(lastLead?.agent_phone || "").replace(/\D/g, "");
+//     const lastIndex = lastPhoneDigits
+//         ? availableAgents.findIndex((agent) => {
+//             const agentDigits = String(agent.number);
+//             return (
+//                 agentDigits === lastPhoneDigits ||
+//                 `91${agentDigits}` === lastPhoneDigits
+//             );
+//         })
+//         : -1;
+
+//     const nextAgent = availableAgents[(lastIndex + 1) % availableAgents.length];
+//     return nextAgent;
+// }
+
+// function toDoubleTickPhone(phone) {
+//     const digits = String(phone || "").replace(/\D/g, "");
+//     if (!digits) return "";
+//     return digits.length === 10 ? `91${digits}` : digits;
+// }
+
+// router.post("/upsert-source-date", async (req, res) => {
+//     try {
+//         const {
+//             customerPhone,
+//             source,
+//             customerCreatedDate,
+//             isInstaGramLead = false,
+//             reassign = false,
+//         } = req.body;
+
+//         if (!customerPhone) {
+//             return res.status(400).json({
+//                 success: false,
+//                 message: "customerPhone is required",
+//             });
+//         }
+
+//         const sanitizedPhone = sanitizePhone(customerPhone);
+
+//         const existingLead = await Lead.findOne(
+//             { phoneNumber: sanitizedPhone },
+//             { source: 1, agent_phone: 1 }
+//         )
+//             .sort({ createdAt: -1 })
+//             .lean();
+
+//         const existingUser = await User.findOne(
+//             { phone: sanitizedPhone },
+//             { _id: 1 }
+//         ).lean();
+
+//         const leadSourceToCheck = existingLead?.source || source;
+//         const leadType = resolveLeadType({
+//             isInstaGramLead,
+//             source: leadSourceToCheck,
+//             isExistingUser: Boolean(existingUser),
+//         });
+
+//         const setFields = {
+//             phoneNumber: sanitizedPhone,
+//             leadType,
+//         };
+
+//         if (source !== undefined && source !== "") setFields.source = source;
+//         if (customerCreatedDate !== undefined && customerCreatedDate !== "") {
+//             setFields.date = customerCreatedDate;
+//         }
+
+//         let assignment = null;
+//         const nextAgent = await pickNextAgentByBucket(leadType);
+
+//         if (nextAgent) {
+//             const shouldReassign = Boolean(reassign || existingLead?.agent_phone);
+//             const dtCustomerPhone = toDoubleTickPhone(sanitizedPhone);
+//             const dtAgentPhone = toDoubleTickPhone(nextAgent.number);
+
+//             try {
+//                 const payload = {
+//                     customerPhoneNumber: dtCustomerPhone,
+//                     assignedUserPhoneNumber: dtAgentPhone,
+//                     reassign: shouldReassign,
+//                 };
+
+//                 if (process.env.DOUBLETICK_WABA_NUMBER) {
+//                     payload.wabaNumber = toDoubleTickPhone(
+//                         process.env.DOUBLETICK_WABA_NUMBER
+//                     );
+//                 }
+
+//                 const { data } = await axios.post(
+//                     "https://public.doubletick.io/team-member/assign",
+//                     payload,
+//                     {
+//                         headers: {
+//                             accept: "application/json",
+//                             "content-type": "application/json",
+//                             Authorization: process.env.DOUBLETICK_API_KEY,
+//                         },
+//                         timeout: 10000,
+//                     }
+//                 );
+
+//                 setFields.agentName = nextAgent.name;
+//                 setFields.agent_phone = dtAgentPhone;
+
+//                 assignment = {
+//                     assigned: true,
+//                     bucket: leadType === "instagram" ? "instagram" : "other",
+//                     reassign: shouldReassign,
+//                     agentName: nextAgent.name,
+//                     agent_phone: dtAgentPhone,
+//                     doubleTickResponse: data,
+//                 };
+//             } catch (dtError) {
+//                 assignment = {
+//                     assigned: false,
+//                     bucket: leadType === "instagram" ? "instagram" : "other",
+//                     error: dtError.response?.data || dtError.message,
+//                 };
+//             }
+//         } else {
+//             assignment = {
+//                 assigned: false,
+//                 reason: "NO_AVAILABLE_AGENT_TODAY",
+//             };
+//         }
+
+//         const lead = await upsertLead(
+//             { phoneNumber: sanitizedPhone },
+//             { $set: setFields }
+//         );
+
+//         return res.status(200).json({
+//             success: true,
+//             message:
+//                 "Source and date processed successfully (Updated if existed, Created if new)",
+//             data: lead,
+//             assignment,
+//         });
+//     } catch (error) {
+//         return res.status(500).json({ success: false, error: error.message });
+//     }
+// });
+
+
+
+
 function resolveLeadType({ isInstaGramLead, source, isExistingUser }) {
     if (Boolean(isInstaGramLead)) {
         return "instagram";
     }
 
-    const normalizedSource = String(source || "").trim().toLowerCase();
+    const hasSource = Boolean(String(source || "").trim());
 
-    if (
-        normalizedSource === "whatapp login user" ||
-        normalizedSource === "whatsapp login user"
-    ) {
-        return "whatapp login user";
+    if (hasSource || Boolean(isExistingUser)) {
+        return "website login user";
     }
-
-        if (Boolean(isExistingUser)) {
-            return "website login user";
-        }
 
     return "other";
 }
 
+function getTodayIST() {
+    const nowIST = new Date(
+        new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" })
+    );
+    const yyyy = nowIST.getFullYear();
+    const mm = String(nowIST.getMonth() + 1).padStart(2, "0");
+    const dd = String(nowIST.getDate()).padStart(2, "0");
+    const dayName = nowIST
+        .toLocaleDateString("en-US", { weekday: "long" })
+        .toLowerCase();
 
-router.post('/upsert-source-date', async (req, res) => {
+    return { dateStr: `${yyyy}-${mm}-${dd}`, dayName };
+}
+
+function isAgentAvailableToday(agent, dateStr, dayName) {
+    if (agent.weekOff && agent.weekOff.trim().toLowerCase() === dayName) {
+        return { ok: false, reason: `weekOff:${agent.weekOff}` };
+    }
+
+    const matchedPeriod = (agent.inactivePeriods || []).find((period) => {
+        if (!period?.from) return false;
+        return period.from <= dateStr && (!period.to || period.to >= dateStr);
+    });
+
+    if (matchedPeriod) {
+        return {
+            ok: false,
+            reason: `inactivePeriod:${matchedPeriod.from}->${matchedPeriod.to || "open"}`,
+        };
+    }
+
+    return { ok: true, reason: "available" };
+}
+
+async function getAvailableAgents() {
+    const { dateStr, dayName } = getTodayIST();
+    const ts = new Date().toISOString();
+
+    const agents = await Team.find({
+        role: "agent",
+        isActive: true,
+        number: { $gt: 0 },
+    })
+        .sort({ _id: 1 })
+        .lean();
+
+    if (!agents.length) {
+        console.warn(`[RR-Assign][${ts}] No active agents in Team for ${dateStr} (${dayName})`);
+        return [];
+    }
+
+    const leaves = await Attendance.find({
+        memberId: { $in: agents.map((a) => a._id) },
+        date: dateStr,
+        status: { $in: ["Absent", "Leave", "Holiday"] },
+    })
+        .select("memberId status leaveType")
+        .lean();
+
+    const unavailableMap = new Map(
+        leaves.map((l) => [String(l.memberId), l.status])
+    );
+
+    const skipped = [];
+    const available = agents.filter((agent) => {
+        const id = String(agent._id);
+        const attendanceStatus = unavailableMap.get(id);
+        if (attendanceStatus) {
+            skipped.push({ name: agent.name, number: agent.number, reason: `attendance:${attendanceStatus}` });
+            return false;
+        }
+
+        const check = isAgentAvailableToday(agent, dateStr, dayName);
+        if (!check.ok) {
+            skipped.push({ name: agent.name, number: agent.number, reason: check.reason });
+            return false;
+        }
+
+        return true;
+    });
+
+    console.log(
+        `[RR-Assign][${ts}] date=${dateStr} (${dayName}) | totalActive=${agents.length} | available=${available.length}`,
+        {
+            availableAgents: available.map((a) => `${a.name}:${a.number}`),
+            skippedAgents: skipped,
+        }
+    );
+
+    return available;
+}
+
+async function pickNextAgentByBucket(leadType) {
+    const ts = new Date().toISOString();
+    const bucket = leadType === "instagram" ? "instagram" : "other";
+    const availableAgents = await getAvailableAgents();
+
+    if (!availableAgents.length) {
+        console.warn(`[RR-Assign][${ts}] bucket=${bucket} | No available agents to pick`);
+        return null;
+    }
+
+    const bucketFilter =
+        bucket === "instagram"
+            ? { leadType: "instagram", agent_phone: { $exists: true, $ne: "" } }
+            : { leadType: { $ne: "instagram" }, agent_phone: { $exists: true, $ne: "" } };
+
+    const lastLead = await Lead.findOne(bucketFilter, {
+        agentName: 1,
+        agent_phone: 1,
+        leadType: 1,
+        updatedAt: 1,
+    })
+        .sort({ updatedAt: -1, _id: -1 })
+        .lean();
+
+    const lastPhoneDigits = String(lastLead?.agent_phone || "").replace(/\D/g, "");
+    const lastIndex = lastPhoneDigits
+        ? availableAgents.findIndex((agent) => {
+            const agentDigits = String(agent.number);
+            return (
+                agentDigits === lastPhoneDigits ||
+                `91${agentDigits}` === lastPhoneDigits
+            );
+        })
+        : -1;
+
+    const nextIndex = (lastIndex + 1) % availableAgents.length;
+    const nextAgent = availableAgents[nextIndex];
+
+    console.log(`[RR-Assign][${ts}] bucket=${bucket} (leadType="${leadType}")`, {
+        lastLeadAgentPhone: lastLead?.agent_phone || null,
+        lastLeadUpdatedAt: lastLead?.updatedAt || null,
+        lastIndexInAvailable: lastIndex,
+        nextIndex,
+        pickedAgent: `${nextAgent.name}:${nextAgent.number}`,
+    });
+
+    return nextAgent;
+}
+
+function toDoubleTickPhone(phone) {
+    const digits = String(phone || "").replace(/\D/g, "");
+    if (!digits) return "";
+    return digits.length === 10 ? `91${digits}` : digits;
+}
+
+router.post("/upsert-source-date", async (req, res) => {
+    const reqId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const startTime = Date.now();
+
     try {
         const {
             customerPhone,
             source,
             customerCreatedDate,
             isInstaGramLead = false,
+            reassign = false,
         } = req.body;
 
+        console.log(`[RR-Assign][${reqId}] Incoming request`, {
+            customerPhone,
+            source,
+            customerCreatedDate,
+            isInstaGramLead,
+            reassign,
+        });
+
         if (!customerPhone) {
-            return res.status(400).json({ success: false, message: "customerPhone is required" });
+            console.warn(`[RR-Assign][${reqId}] Missing customerPhone`);
+            return res.status(400).json({
+                success: false,
+                message: "customerPhone is required",
+            });
         }
 
         const sanitizedPhone = sanitizePhone(customerPhone);
 
-            const existingLead = await Lead.findOne(
-                { phoneNumber: sanitizedPhone },
-                        { source: 1 }
-                ).sort({ createdAt: -1 }).lean();
-
-                    const existingUser = await User.findOne(
-                       { phone: sanitizedPhone },
-                            { _id: 1 }
-                      ).lean();
-        
-        const leadSourceToCheck = existingLead?.source || source;
-
-
-
-       const setFields = {
- phoneNumber: sanitizedPhone,
-                  leadType: resolveLeadType({
- isInstaGramLead,
-                          source: leadSourceToCheck,
-                        isExistingUser: Boolean(existingUser),
-                     }),
-           };
-        if (source !== undefined && source !== "") setFields.source = source;
-      if (customerCreatedDate !== undefined && customerCreatedDate !== "") {
-              setFields.date = customerCreatedDate;
-      }
-          const lead = await upsertLead(
+        const existingLead = await Lead.findOne(
             { phoneNumber: sanitizedPhone },
-              { $set: setFields }
-        );
+            { source: 1, agent_phone: 1, agentName: 1, leadType: 1 }
+        )
+            .sort({ createdAt: -1 })
+            .lean();
 
-        res.status(200).json({
-            success: true,
-            message: "Source and date processed successfully (Updated if existed, Created if new)",
-            data: lead
+        const existingUser = await User.findOne(
+            { phone: sanitizedPhone },
+            { _id: 1 }
+        ).lean();
+
+        const leadSourceToCheck = existingLead?.source || source;
+        const leadType = resolveLeadType({
+            isInstaGramLead,
+            source: leadSourceToCheck,
+            isExistingUser: Boolean(existingUser),
         });
 
+        console.log(`[RR-Assign][${reqId}] Context resolved`, {
+            sanitizedPhone,
+            hasExistingLead: Boolean(existingLead),
+            existingAgentPhone: existingLead?.agent_phone || null,
+            hasExistingUser: Boolean(existingUser),
+            leadSourceToCheck,
+            leadType,
+        });
+
+        const setFields = {
+            phoneNumber: sanitizedPhone,
+            leadType,
+        };
+
+        if (source !== undefined && source !== "") setFields.source = source;
+        if (customerCreatedDate !== undefined && customerCreatedDate !== "") {
+            setFields.date = customerCreatedDate;
+        }
+
+        let assignment = null;
+        const nextAgent = await pickNextAgentByBucket(leadType);
+
+        if (nextAgent) {
+            const shouldReassign = Boolean(reassign || existingLead?.agent_phone);
+            const dtCustomerPhone = toDoubleTickPhone(sanitizedPhone);
+            const dtAgentPhone = toDoubleTickPhone(nextAgent.number);
+            const bucket = leadType === "instagram" ? "instagram" : "other";
+
+            const payload = {
+                customerPhoneNumber: dtCustomerPhone,
+                assignedUserPhoneNumber: dtAgentPhone,
+                reassign: shouldReassign,
+            };
+
+            if (process.env.DOUBLETICK_WABA_NUMBER) {
+                payload.wabaNumber = toDoubleTickPhone(
+                    process.env.DOUBLETICK_WABA_NUMBER
+                );
+            }
+
+            console.log(`[RR-Assign][${reqId}] Calling DoubleTick`, {
+                bucket,
+                shouldReassign,
+                customerPhoneNumber: payload.customerPhoneNumber,
+                assignedUserPhoneNumber: payload.assignedUserPhoneNumber,
+                hasWabaNumber: Boolean(payload.wabaNumber),
+            });
+
+            try {
+                const { data, status } = await axios.post(
+                    "https://public.doubletick.io/team-member/assign",
+                    payload,
+                    {
+                        headers: {
+                            accept: "application/json",
+                            "content-type": "application/json",
+                            Authorization: process.env.DOUBLETICK_API_KEY,
+                        },
+                        timeout: 10000,
+                    }
+                );
+
+                setFields.agentName = nextAgent.name;
+                setFields.agent_phone = dtAgentPhone;
+
+                assignment = {
+                    assigned: true,
+                    bucket,
+                    reassign: shouldReassign,
+                    agentName: nextAgent.name,
+                    agent_phone: dtAgentPhone,
+                    doubleTickResponse: data,
+                };
+
+                console.log(`[RR-Assign][${reqId}] DoubleTick success`, {
+                    status,
+                    agentName: nextAgent.name,
+                    agent_phone: dtAgentPhone,
+                });
+            } catch (dtError) {
+                const errDetail = dtError.response?.data || dtError.message;
+                console.error(`[RR-Assign][${reqId}] DoubleTick failed`, {
+                    status: dtError.response?.status || null,
+                    error: errDetail,
+                });
+
+                assignment = {
+                    assigned: false,
+                    bucket,
+                    error: errDetail,
+                };
+            }
+        } else {
+            console.warn(`[RR-Assign][${reqId}] Skipped DoubleTick: NO_AVAILABLE_AGENT_TODAY`);
+            assignment = {
+                assigned: false,
+                reason: "NO_AVAILABLE_AGENT_TODAY",
+            };
+        }
+
+        const lead = await upsertLead(
+            { phoneNumber: sanitizedPhone },
+            { $set: setFields }
+        );
+
+        console.log(`[RR-Assign][${reqId}] Completed in ${Date.now() - startTime}ms`, {
+            leadId: lead?._id,
+            leadType: lead?.leadType,
+            agentName: lead?.agentName,
+            agent_phone: lead?.agent_phone,
+            assignmentOk: assignment?.assigned,
+        });
+
+        return res.status(200).json({
+            success: true,
+            message:
+                "Source and date processed successfully (Updated if existed, Created if new)",
+            data: lead,
+            assignment,
+        });
     } catch (error) {
-        res.status(500).json({ success: false, error: error.message });
+        console.error(`[RR-Assign][${reqId}] Route error in ${Date.now() - startTime}ms`, {
+            message: error.message,
+            stack: error.stack,
+        });
+        return res.status(500).json({ success: false, error: error.message });
     }
 });
+
+
+
 
 router.post('/upsert-source-date-funnel', async (req, res) => {
     try {

@@ -1527,6 +1527,7 @@ router.post('/upsert-event-agent-details', async (req, res) => {
         const {
             customerPhone,
             eventDate,
+            eventDetails,
             agentNo,
             customerCreatedDate
         } = req.body;
@@ -1538,17 +1539,22 @@ router.post('/upsert-event-agent-details', async (req, res) => {
         const sanitizedPhone = sanitizePhone(customerPhone);
         const sanitizedAgentPhone = sanitizePhone(agentNo);
 
+        const updateFields = {
+            phoneNumber: sanitizedPhone,
+            eventDate: eventDate,
+            agent_phone: sanitizedAgentPhone,
+            date: customerCreatedDate,
+            event_date_at: new Date(),
+        };
+
+        if (eventDetails !== undefined) {
+            updateFields.eventDetails = eventDetails;
+            updateFields.event_details_at = new Date();
+        }
+
         const lead = await upsertLead(
             { phoneNumber: sanitizedPhone },
-            {
-                $set: {
-                    phoneNumber: sanitizedPhone,
-                    eventDate: eventDate,
-                    agent_phone: sanitizedAgentPhone,
-                    date: customerCreatedDate,
-                    event_date_at: new Date(),
-                }
-            }
+            { $set: updateFields }
         );
 
         res.status(200).json({

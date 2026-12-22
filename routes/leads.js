@@ -1607,7 +1607,7 @@ function resolveLeadType({ isInstaGramLead, source }) {
 
    
 
-    if (source == "website login user") {
+    if (source == "Website login users") {
         return "websiteLoginUser";
     }
 

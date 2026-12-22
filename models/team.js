@@ -48,6 +48,8 @@ const teamSchema = new mongoose.Schema(
             default: "",
         },
 
+        isPause: { type: Boolean, default: false },
+
         isActive: { type: Boolean, default: true },
         inactivePeriods: { type: [inactivePeriodSchema], default: [] },
     },

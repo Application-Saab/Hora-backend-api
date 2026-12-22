@@ -1,4 +1,4 @@
-const Lead = require('../models/leads');
+const Lead = require('../models/leads2');
 const { google } = require("googleapis");
 const fs = require("fs");
 const express = require("express");

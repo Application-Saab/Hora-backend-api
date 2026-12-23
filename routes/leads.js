@@ -7,6 +7,7 @@ const Order = require("../models/order");
 const CallLog = require('../models/callLogs');
 const Team = require("../models/team");
 const Attendance = require("../models/attendence");
+const User = require("../models/user");
 const axios = require("axios");
 const {
     computePriority,
@@ -1732,12 +1733,12 @@ function isAgentAvailableToday(
     return { ok: true, reason: "available" };
 }
 
-async function getAvailableAgents() {
+async function getAvailableAgents(role="eventPlanner") {
 
     const { dateStr, dayName, currentMinutes } = getTodayIST();
 
     const agents = await Team.find({
-        role: "eventPlanner",
+        role: role,
         isActive: true,
         isPause: { $ne: true },
         number: { $gt: 0 }
@@ -1928,6 +1929,34 @@ router.post("/assign-lead-agent", async (req, res) => {
 
         const sanitizedPhone = sanitizePhone(customerPhone);
 
+
+        const user = await User.findOne({
+            phone: sanitizedPhone
+        })
+            .select("fromWonderland fromCapsule fromWonderlandInternational")
+            .lean();
+
+        const isDtOwnerLead = [
+            user?.fromWonderland,
+            user?.fromCapsule,
+            user?.fromWonderlandInternational
+        ].some(value => value === true);
+
+        const assignmentRole = isDtOwnerLead
+            ? "dtOwner"
+            : "eventPlanner";
+
+        console.log(`[RR-Assign][${reqId}] Assignment role check`, {
+            customerPhone: sanitizedPhone,
+            isDtOwnerLead,
+            assignmentRole,
+            userFlags: {
+                fromWonderland: user?.fromWonderland,
+                fromCapsule: user?.fromCapsule,
+                fromWonderlandInternational: user?.fromWonderlandInternational
+            }
+        });
+
         const existingLead = await Lead.findOne({
             phoneNumber: sanitizedPhone
         }).select("source").lean();
@@ -1944,7 +1973,7 @@ router.post("/assign-lead-agent", async (req, res) => {
 
         let assignment = null;
 
-        const availableAgents = await getAvailableAgents();
+        const availableAgents = await getAvailableAgents(assignmentRole);
 
         const nextAgent = await pickNextAgentByBucket(
             leadType,

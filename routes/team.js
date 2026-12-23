@@ -2,14 +2,6 @@ const express = require('express');
 const router = express.Router();
 const team = require('../models/team');
 const Attendance = require("../models/attendence.js")
-const Lead = require("../models/leads")
-const axios = require("axios");
-const {
-    normalizeAgentPhone,
-    toDoubleTickPhone,
-    getAvailableAgents,
-    pickNextAgentByBucket
-} = require("./leads");
 
 router.get('/getAll', async (req, res, next) => {
     try {
@@ -41,8 +33,7 @@ router.post("/add", async (req, res, next) => {
             alternativeNumber,
             dob,
             address,
-            weekOff,
-            role,
+            weekOff
         } = req.body;
 
         const newTeam = new team({
@@ -54,7 +45,6 @@ router.post("/add", async (req, res, next) => {
             dob: dob || "",
             address: address || "",
             weekOff: weekOff || "",
-            role: role || "",
         });
 
         const savedTeam = await newTeam.save();
@@ -236,9 +226,6 @@ router.post('/toggle-status/:id', async (req, res, next) => {
             return res.status(404).json({ error: true, message: "Team not found" });
         }
 
-        const wasActive = member.isActive;
-        const oldAgentPhone = member.number;
-
         const openPeriod = member.inactivePeriods.find(p => !p.to);
 
         if (!openPeriod) {
@@ -259,168 +246,15 @@ router.post('/toggle-status/:id', async (req, res, next) => {
 
         await member.save();
 
-        let redistribution = null;
-
-        if (
-            wasActive &&
-            !member.isActive &&
-            member.role === "agent"
-        ) {
-            console.log("[Agent Redistribution] Starting...", {
-                agentName: member.name,
-                agentPhone: oldAgentPhone
-            });
-
-            const oldAgentPhones = [
-                String(oldAgentPhone || ""),
-                normalizeAgentPhone(oldAgentPhone),
-                toDoubleTickPhone(oldAgentPhone)
-            ].filter(Boolean);
-
-            const oldLeads = await Lead.find({
-                agent_phone: { $in: oldAgentPhones }
-            });
-
-            console.log("[Agent Redistribution] Leads found:", oldLeads.length);
-
-            const availableAgents = await getAvailableAgents();
-
-            console.log(
-                "[Agent Redistribution] Available agents:",
-                availableAgents.map(agent => ({
-                    name: agent.name,
-                    number: agent.number
-                }))
-            );
-            let reassigned = 0;
-            let failed = 0;
-
-            for (const lead of oldLeads) {
-
-                const nextAgent = await pickNextAgentByBucket(
-                    lead.leadType,
-                    availableAgents,
-                    oldAgentPhone
-                );
-
-                if (!nextAgent) {
-                    failed++;
-                    console.log("[Agent Redistribution] No available agent for lead:", lead._id);
-                    continue;
-                }
-
-                console.log("[Agent Redistribution] Selected agent:", {
-                    leadId: lead._id,
-                    leadType: lead.leadType,
-                    agentName: nextAgent.name,
-                    agentPhone: nextAgent.number
-                });
-
-                try {
-                    const payload = {
-                        customerPhoneNumber: toDoubleTickPhone(lead.phoneNumber),
-                        assignedUserPhoneNumber: toDoubleTickPhone(nextAgent.number),
-                        reassign: true
-                    };
-
-                    await axios.post(
-                        "https://public.doubletick.io/team-member/assign",
-                        payload,
-                        {
-                            headers: {
-                                accept: "application/json",
-                                "content-type": "application/json",
-                                Authorization: process.env.DOUBLETICK_API_KEY
-                            },
-                            timeout: 10000
-                        }
-                    );
-
-                    console.log("[Agent Redistribution] DoubleTick assignment successful:", lead._id);
-
-                    lead.agentName = nextAgent.name;
-                    lead.agent_phone = toDoubleTickPhone(nextAgent.number);
-
-                    await lead.save();
-
-                    reassigned++;
-
-                    console.log("[Agent Redistribution] MongoDB updated:", {
-                        leadId: lead._id,
-                        agentName: lead.agentName,
-                        agentPhone: lead.agent_phone
-                    });
-
-                } catch (error) {
-                    failed++;
-
-                    console.error("[Agent Redistribution] DoubleTick assignment failed:", {
-                        leadId: lead._id,
-                        error: error.response?.data || error.message
-                    });
-
-                    continue;
-                }
-
-            }
-
-            redistribution = {
-                totalLeads: oldLeads.length,
-                reassigned,
-                failed
-            };
-
-            console.log("[Agent Redistribution] Completed:", redistribution);
-        }
-
         return res.status(200).json({
             error: false,
             message: member.isActive ? "Member activated" : "Member marked inactive",
             data: member,
-            redistribution,
         });
     } catch (error) {
         next(error);
     }
 });
-
-router.post('/toggle-pause/:id', async (req, res, next) => {
-    try {
-        const { id } = req.params;
-
-        const member = await team.findById(id);
-
-        if (!member) {
-            return res.status(404).json({
-                error: true,
-                message: "Team not found"
-            });
-        }
-
-        if (member.role !== "agent") {
-            return res.status(400).json({
-                error: true,
-                message: "Only agents can be paused or resumed"
-            });
-        }
-
-        member.isPause = !member.isPause;
-
-        await member.save();
-
-        return res.status(200).json({
-            error: false,
-            message: member.isPause
-                ? "Member paused successfully"
-                : "Member resumed successfully",
-            data: member
-        });
-
-    } catch (error) {
-        next(error);
-    }
-});
-
 
 
 module.exports = router;

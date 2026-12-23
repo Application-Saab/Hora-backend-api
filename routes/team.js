@@ -95,7 +95,8 @@ router.put('/edit/:id', async (req, res, next) => {
             alternativeNumber,
             dob,
             address,
-            weekOff
+            weekOff,
+            role,
         } = req.body;
 
         const updatedTeam = await team.findByIdAndUpdate(
@@ -106,7 +107,8 @@ router.put('/edit/:id', async (req, res, next) => {
                 alternativeNumber,
                 dob,
                 address,
-                weekOff
+                weekOff,
+                role,
             },
             {
                 new: true,
@@ -264,7 +266,7 @@ router.post('/toggle-status/:id', async (req, res, next) => {
         if (
             wasActive &&
             !member.isActive &&
-            member.role === "agent"
+            member.role === "eventPlanner"
         ) {
             console.log("[Agent Redistribution] Starting...", {
                 agentName: member.name,
@@ -394,13 +396,6 @@ router.post('/toggle-pause/:id', async (req, res, next) => {
             return res.status(404).json({
                 error: true,
                 message: "Team not found"
-            });
-        }
-
-        if (member.role !== "agent") {
-            return res.status(400).json({
-                error: true,
-                message: "Only agents can be paused or resumed"
             });
         }
 

@@ -1601,11 +1601,12 @@ router.post('/upsert-order-details', async (req, res) => {
 });
 
 function resolveLeadType({ isInstaGramLead, source }) {
-    if (Boolean(isInstaGramLead)) {
+    if (
+        isInstaGramLead === true ||
+        isInstaGramLead === "true"
+    ) {
         return "instagram";
     }
-
-   
 
     if (source == "Website login users") {
         return "websiteLoginUser";
@@ -1736,7 +1737,7 @@ async function getAvailableAgents() {
     const { dateStr, dayName, currentMinutes } = getTodayIST();
 
     const agents = await Team.find({
-        role: "agent",
+        role: "eventPlanner",
         isActive: true,
         isPause: { $ne: true },
         number: { $gt: 0 }
@@ -1903,22 +1904,18 @@ function toDoubleTickPhone(phone) {
     return digits.length === 10 ? `91${digits}` : digits;
 }
 
-router.post("/upsert-source-date", async (req, res) => {
+router.post("/assign-lead-agent", async (req, res) => {
     const reqId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const startTime = Date.now();
 
     try {
         const {
             customerPhone,
-            source,
-            customerCreatedDate,
             isInstaGramLead = false,
         } = req.body;
 
         console.log(`[RR-Assign][${reqId}] Incoming request`, {
             customerPhone,
-            source,
-            customerCreatedDate,
             isInstaGramLead,
         });
 
@@ -1931,25 +1928,19 @@ router.post("/upsert-source-date", async (req, res) => {
 
         const sanitizedPhone = sanitizePhone(customerPhone);
 
-
+        const existingLead = await Lead.findOne({
+            phoneNumber: sanitizedPhone
+        }).select("source").lean();
 
         const leadType = resolveLeadType({
             isInstaGramLead,
-            source,
+            source: existingLead?.source
         });
 
         const setFields = {
             phoneNumber: sanitizedPhone,
             leadType,
         };
-
-        if (source !== undefined && source !== "") {
-            setFields.source = source;
-        }
-
-        if (customerCreatedDate !== undefined && customerCreatedDate !== "") {
-            setFields.date = customerCreatedDate;
-        }
 
         let assignment = null;
 
@@ -2044,13 +2035,12 @@ router.post("/upsert-source-date", async (req, res) => {
 
         return res.status(200).json({
             success: true,
-            message: "Source and date processed successfully",
+            message: "Lead agent assignment processed successfully",
             data: lead,
             assignment,
         });
 
     } catch (error) {
-
         console.error(`[RR-Assign][${reqId}] Route error`, {
             message: error.message,
             stack: error.stack,
@@ -2063,6 +2053,41 @@ router.post("/upsert-source-date", async (req, res) => {
     }
 });
 
+router.post('/upsert-source-date', async (req, res) => {
+    try {
+        const {
+            customerPhone,
+            source,
+            customerCreatedDate
+        } = req.body;
+
+        if (!customerPhone) {
+            return res.status(400).json({ success: false, message: "customerPhone is required" });
+        }
+
+        const sanitizedPhone = sanitizePhone(customerPhone);
+
+        const lead = await upsertLead(
+            { phoneNumber: sanitizedPhone },
+            {
+                $set: {
+                    phoneNumber: sanitizedPhone,
+                    source: source,
+                    date: customerCreatedDate
+                }
+            }
+        );
+
+        res.status(200).json({
+            success: true,
+            message: "Source and date processed successfully (Updated if existed, Created if new)",
+            data: lead
+        });
+
+    } catch (error) {
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
 
 
 

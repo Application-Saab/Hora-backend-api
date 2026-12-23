@@ -55,7 +55,6 @@ const FolderSchema = new mongoose.Schema(
       {
         userId: {
           type: String,
-          index: true,
         },
         deviceType: {
           type: String,

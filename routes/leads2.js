@@ -1,3 +1,4 @@
+
 const mongoose = require("mongoose");
 const fs = require("fs");
 const csv = require("csv-parser");
@@ -7,9 +8,17 @@ const Lead = require("../models/leads2");
 const Team = require("../models/team");
 const Attendance = require("../models/attendence");
 
-const CSV_FILE = "./All-customers-members-1797918920897.csv";
-const BATCH_SIZE = 1000;
-const ASSIGNMENT_CONCURRENCY = 5;
+const path = require("path");
+
+const CSV_FILE = path.resolve(
+    __dirname,
+    "../All-customers-members-1797918920897.csv"
+); 
+const BATCH_SIZE = 2000;
+
+require("dotenv").config({
+    path: path.resolve(__dirname, "../.env")
+});
 
 let totalRead = 0;
 let totalInserted = 0;
@@ -19,41 +28,15 @@ let totalAssignedFromCSV = 0;
 let totalReassigned = 0;
 let totalAssignmentFailed = 0;
 
-// =====================================
-// COMMON HELPERS
-// =====================================
+const sanitizePhone = (phone) => {
+    if (!phone) return "";
 
-function normalizeAgentPhone(phone) {
-    return String(phone || "")
-        .replace(/\D/g, "")
-        .slice(-10);
-}
+    const cleaned = String(phone).replace(/\D/g, "");
 
-function toDoubleTickPhone(phone) {
-    const digits = String(phone || "").replace(/\D/g, "");
-
-    if (!digits) return "";
-
-    return digits.length === 10 ? `91${digits}` : digits;
-}
-
-function resolveLeadType({ isInstaGramLead, source }) {
-    if (Boolean(isInstaGramLead)) {
-        return "instagram";
-    }
-
-    if (source == "Website login users") {
-        return "websiteLoginUser";
-    }
-
-    return "other";
-}
-
-function parseBoolean(value) {
-    return ["true", "yes", "1"].includes(
-        String(value || "").trim().toLowerCase()
-    );
-}
+    return cleaned.length >= 10
+        ? cleaned.slice(-10)
+        : cleaned;
+};
 
 // =====================================
 // DATE HELPERS
@@ -63,9 +46,6 @@ function normalizeLeadDate(value) {
     const raw = String(value || "").trim();
 
     if (!raw) return "";
-
-    // Example: 27-09-2025 20:23
-    // Output:   27/09/2025
 
     const match = raw.match(
         /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:\s+.*)?$/
@@ -77,9 +57,7 @@ function normalizeLeadDate(value) {
     const month = Number(match[2]);
     const year = Number(match[3]);
 
-    const date = new Date(
-        Date.UTC(year, month - 1, day)
-    );
+    const date = new Date(Date.UTC(year, month - 1, day));
 
     if (
         date.getUTCFullYear() !== year ||
@@ -95,51 +73,11 @@ function normalizeLeadDate(value) {
 function getLeadDateTimestamp(value) {
     const normalized = normalizeLeadDate(value);
 
-    if (!normalized) {
-        return Number.MAX_SAFE_INTEGER;
-    }
+    if (!normalized) return Number.MAX_SAFE_INTEGER;
 
-    const [day, month, year] = normalized
-        .split("/")
-        .map(Number);
+    const [day, month, year] = normalized.split("/").map(Number);
 
     return Date.UTC(year, month - 1, day);
-}
-
-// =====================================
-// PARALLEL PROCESSING HELPER
-// =====================================
-
-async function runWithConcurrency(items, limit, worker) {
-    const results = new Array(items.length);
-
-    let nextIndex = 0;
-
-    async function runWorker() {
-        while (true) {
-            const currentIndex = nextIndex++;
-
-            if (currentIndex >= items.length) {
-                return;
-            }
-
-            results[currentIndex] = await worker(
-                items[currentIndex],
-                currentIndex
-            );
-        }
-    }
-
-    const workerCount = Math.min(limit, items.length);
-
-    await Promise.all(
-        Array.from(
-            { length: workerCount },
-            () => runWorker()
-        )
-    );
-
-    return results;
 }
 
 // =====================================
@@ -180,20 +118,14 @@ function isAgentAvailableToday(
     currentMinutes
 ) {
     if (!agent.isActive || agent.isPause) {
-        return {
-            ok: false,
-            reason: "inactiveOrPaused"
-        };
+        return { ok: false, reason: "inactiveOrPaused" };
     }
 
     if (
         agent.weekOff &&
         agent.weekOff.trim().toLowerCase() === dayName
     ) {
-        return {
-            ok: false,
-            reason: "weekOff"
-        };
+        return { ok: false, reason: "weekOff" };
     }
 
     const matchedPeriod = (agent.inactivePeriods || []).find(period => {
@@ -203,17 +135,11 @@ function isAgentAvailableToday(
     });
 
     if (matchedPeriod) {
-        return {
-            ok: false,
-            reason: "inactivePeriod"
-        };
+        return { ok: false, reason: "inactivePeriod" };
     }
 
     if (!attendance) {
-        return {
-            ok: true,
-            reason: "available"
-        };
+        return { ok: true, reason: "available" };
     }
 
     if (["Absent", "Holiday"].includes(attendance.status)) {
@@ -225,10 +151,7 @@ function isAgentAvailableToday(
 
     if (attendance.status === "Leave") {
         if (attendance.leaveType === "Full Day") {
-            return {
-                ok: false,
-                reason: "fullDayLeave"
-            };
+            return { ok: false, reason: "fullDayLeave" };
         }
 
         if (attendance.leaveType === "Half Day") {
@@ -240,49 +163,24 @@ function isAgentAvailableToday(
                 "";
 
             if (/First Half/i.test(session)) {
-                if (currentMinutes < 12 * 60) {
-                    return {
-                        ok: false,
-                        reason: "firstHalfLeave"
-                    };
-                }
-
-                return {
-                    ok: true,
-                    reason: "availableAfterFirstHalf"
-                };
+                return currentMinutes < 12 * 60
+                    ? { ok: false, reason: "firstHalfLeave" }
+                    : { ok: true, reason: "availableAfterFirstHalf" };
             }
 
             if (/Second Half/i.test(session)) {
-                if (currentMinutes >= 12 * 60) {
-                    return {
-                        ok: false,
-                        reason: "secondHalfLeave"
-                    };
-                }
-
-                return {
-                    ok: true,
-                    reason: "availableBeforeSecondHalf"
-                };
+                return currentMinutes >= 12 * 60
+                    ? { ok: false, reason: "secondHalfLeave" }
+                    : { ok: true, reason: "availableBeforeSecondHalf" };
             }
 
-            return {
-                ok: false,
-                reason: "halfDaySessionMissing"
-            };
+            return { ok: false, reason: "halfDaySessionMissing" };
         }
 
-        return {
-            ok: false,
-            reason: "unknownLeaveType"
-        };
+        return { ok: false, reason: "unknownLeaveType" };
     }
 
-    return {
-        ok: true,
-        reason: "available"
-    };
+    return { ok: true, reason: "available" };
 }
 
 async function getAvailableAgents() {
@@ -303,22 +201,15 @@ async function getAvailableAgents() {
 
     if (!agents.length) {
         console.log("[CSV Import] No active agents found.");
-
         return [];
     }
 
     const leaves = await Attendance.find({
-        memberId: {
-            $in: agents.map(a => a._id)
-        },
+        memberId: { $in: agents.map(a => a._id) },
         date: dateStr,
-        status: {
-            $in: ["Absent", "Leave", "Holiday"]
-        }
+        status: { $in: ["Absent", "Leave", "Holiday"] }
     })
-        .select(
-            "memberId status leaveType halfDaySession reason updatedAt"
-        )
+        .select("memberId status leaveType halfDaySession reason updatedAt")
         .sort({ updatedAt: -1 })
         .lean();
 
@@ -333,26 +224,22 @@ async function getAvailableAgents() {
     });
 
     const available = agents.filter(agent => {
-        const attendance = attendanceMap.get(
-            String(agent._id)
-        );
+        const attendance = attendanceMap.get(String(agent._id));
 
-        const check = isAgentAvailableToday(
+        return isAgentAvailableToday(
             agent,
             attendance,
             dateStr,
             dayName,
             currentMinutes
-        );
-
-        return check.ok;
+        ).ok;
     });
 
     console.log(
         "[CSV Import] Available agents:",
         available.map(a => ({
             name: a.name,
-            number: a.number
+            number: sanitizePhone(a.number)
         }))
     );
 
@@ -360,163 +247,119 @@ async function getAvailableAgents() {
 }
 
 // =====================================
-// TOTAL LEADS COUNT
+// READ EXISTING LEADS ONCE
 // =====================================
 
-async function getTotalAgentLeadCounts() {
-    const counts = await Lead.aggregate([
-        {
-            $match: {
-                agent_phone: {
-                    $exists: true,
-                    $nin: ["", null]
-                }
-            }
-        },
-        {
-            $group: {
-                _id: {
-                    agentPhone: "$agent_phone",
-                    bucket: {
-                        $cond: [
-                            {
-                                $eq: [
-                                    "$leadType",
-                                    "instagram"
-                                ]
-                            },
-                            "instagram",
-                            "other"
-                        ]
-                    }
-                },
-                total: {
-                    $sum: 1
-                }
-            }
-        }
-    ]);
+async function loadExistingLeadData() {
+    console.log("[CSV Import] Loading existing leads once...");
 
+    const existingPhoneSet = new Set();
     const countMap = new Map();
 
-    counts.forEach(item => {
-        const phone = normalizeAgentPhone(
-            item._id.agentPhone
-        );
+    const cursor = Lead.find(
+        {},
+        {
+            phoneNumber: 1,
+            agent_phone: 1
+        }
+    )
+        .lean()
+        .cursor();
 
-        const key = `${item._id.bucket}_${phone}`;
+    let scanned = 0;
 
-        countMap.set(
-            key,
-            (countMap.get(key) || 0) + item.total
-        );
-    });
+    for await (const lead of cursor) {
+        scanned++;
 
-    return countMap;
+        const customerPhone = sanitizePhone(lead.phoneNumber);
+
+        if (customerPhone) {
+            existingPhoneSet.add(customerPhone);
+        }
+
+        const agentPhone = sanitizePhone(lead.agent_phone);
+
+        if (agentPhone) {
+            countMap.set(
+                agentPhone,
+                (countMap.get(agentPhone) || 0) + 1
+            );
+        }
+    }
+
+    console.log("[CSV Import] Existing leads loaded:", scanned);
+
+    return {
+        existingPhoneSet,
+        countMap
+    };
 }
 
 // =====================================
-// CSV ROUND ROBIN FUNCTION
+// PICK NEXT AGENT
 // =====================================
 
-async function pickNextAgentForCSV(
-    leadType,
-    availableAgents,
-    countMap
-) {
-    const bucket =
-        leadType === "instagram"
-            ? "instagram"
-            : "other";
-
+function pickNextAgent(availableAgents, countMap) {
     if (!availableAgents.length) {
-        console.log(
-            `[CSV Import] No available agent in ${bucket} bucket.`
-        );
-
         return null;
     }
 
-    const sortedAgents = availableAgents.map(agent => {
-        const phone = normalizeAgentPhone(agent.number);
+    let selectedAgent = null;
+    let minimumCount = Infinity;
 
-        return {
-            ...agent,
-            leadCount:
-                countMap.get(`${bucket}_${phone}`) || 0
-        };
-    });
+    for (const agent of availableAgents) {
+        const phone = sanitizePhone(agent.number);
 
-    sortedAgents.sort(
-        (a, b) => a.leadCount - b.leadCount
-    );
+        if (!phone) continue;
 
-    const nextAgent = sortedAgents[0];
+        const count = countMap.get(phone) || 0;
 
-    console.log("[CSV Import] Selected agent:", {
-        bucket,
-        name: nextAgent.name,
-        number: nextAgent.number,
-        totalLeads: nextAgent.leadCount
-    });
+        if (count < minimumCount) {
+            minimumCount = count;
+            selectedAgent = agent;
+        }
+    }
 
-    return nextAgent;
+    return selectedAgent;
 }
 
 // =====================================
 // PROCESS ONE LEAD
 // =====================================
 
-async function prepareLeadAssignment(
+function prepareLeadAssignment(
     leadData,
     availableAgents,
+    allAgentsMap,
     countMap
 ) {
-    const csvAgentPhone = normalizeAgentPhone(
-        leadData.agent_phone
-    );
+    const csvAgentPhone = sanitizePhone(leadData.agent_phone);
 
-    // CSV agent number Team mein mil gaya
+    // CSV agent Team mein mil gaya
     if (csvAgentPhone) {
-        const matchedAgent = availableAgents.allAgentsMap.get(
-            csvAgentPhone
-        );
+        const matchedAgent = allAgentsMap.get(csvAgentPhone);
 
         if (matchedAgent) {
             leadData.agentName = matchedAgent.name;
-
-            leadData.agent_phone = toDoubleTickPhone(
-                matchedAgent.number
-            );
+            leadData.agent_phone = sanitizePhone(matchedAgent.number);
 
             totalAssignedFromCSV++;
 
-            const bucket =
-                leadData.leadType === "instagram"
-                    ? "instagram"
-                    : "other";
-
-            const key = `${bucket}_${csvAgentPhone}`;
-
             countMap.set(
-                key,
-                (countMap.get(key) || 0) + 1
+                leadData.agent_phone,
+                (countMap.get(leadData.agent_phone) || 0) + 1
             );
 
             return leadData;
         }
 
         console.log(
-            `[CSV Import] CSV agent not found in Team. Reassigning: ${csvAgentPhone}`
+            `[CSV Import] CSV agent not found. Reassigning: ${csvAgentPhone}`
         );
     }
 
-    // CSV agent blank ya invalid hai toh local DB se assign karo
-    const nextAgent = await pickNextAgentForCSV(
-        leadData.leadType,
-        availableAgents.list,
-        countMap
-    );
+    // CSV agent missing: assign locally
+    const nextAgent = pickNextAgent(availableAgents, countMap);
 
     if (!nextAgent) {
         totalAssignmentFailed++;
@@ -527,34 +370,17 @@ async function prepareLeadAssignment(
         return leadData;
     }
 
-    const bucket =
-        leadData.leadType === "instagram"
-            ? "instagram"
-            : "other";
+    const agentPhone = sanitizePhone(nextAgent.number);
 
-    const key = `${bucket}_${normalizeAgentPhone(
-        nextAgent.number
-    )}`;
-
-    // Local count update
     countMap.set(
-        key,
-        (countMap.get(key) || 0) + 1
+        agentPhone,
+        (countMap.get(agentPhone) || 0) + 1
     );
 
-    // Directly local DB ke liye assignment data
     leadData.agentName = nextAgent.name;
-
-    leadData.agent_phone = toDoubleTickPhone(
-        nextAgent.number
-    );
+    leadData.agent_phone = agentPhone;
 
     totalReassigned++;
-
-    console.log("[CSV Import] Locally assigned:", {
-        customer: leadData.phoneNumber,
-        agent: nextAgent.name
-    });
 
     return leadData;
 }
@@ -566,56 +392,53 @@ async function prepareLeadAssignment(
 async function insertBatch(
     batch,
     availableAgents,
-    countMap
+    allAgentsMap,
+    countMap,
+    existingPhoneSet
 ) {
     if (!batch.length) return;
 
-    // CSV batch duplicate numbers remove.
-    const uniqueRows = [
-        ...new Map(
-            batch.map(row => [
-                row.phoneNumber,
-                row
-            ])
-        ).values()
-    ];
+    // CSV duplicates remove; first (oldest) record preserved
+    const uniqueRows = [];
+    const batchPhoneSet = new Set();
 
-    const phoneNumbers = uniqueRows.map(
-        row => row.phoneNumber
-    );
-
-    // Existing leads check.
-    const existingNumbers = await Lead.distinct(
-        "phoneNumber",
-        {
-            phoneNumber: {
-                $in: phoneNumbers
-            }
+    for (const row of batch) {
+        if (batchPhoneSet.has(row.phoneNumber)) {
+            totalExisting++;
+            continue;
         }
-    );
 
-    const existingSet = new Set(existingNumbers);
+        batchPhoneSet.add(row.phoneNumber);
+        uniqueRows.push(row);
+    }
 
-    const newRows = uniqueRows.filter(
-        row => !existingSet.has(row.phoneNumber)
-    );
+    // Existing database duplicates skip
+    const newRows = [];
 
-    totalExisting += uniqueRows.length - newRows.length;
+    for (const row of uniqueRows) {
+        if (existingPhoneSet.has(row.phoneNumber)) {
+            totalExisting++;
+            continue;
+        }
+
+        // Add immediately to prevent duplicate across future batches
+        existingPhoneSet.add(row.phoneNumber);
+
+        newRows.push(row);
+    }
 
     if (!newRows.length) return;
 
-    // Agent assignment parallel chalegi.
-    const preparedRows = await runWithConcurrency(
-        newRows,
-        ASSIGNMENT_CONCURRENCY,
-        row => prepareLeadAssignment(
+    // Assignment is synchronous; no unnecessary concurrency workers
+    const preparedRows = newRows.map(row =>
+        prepareLeadAssignment(
             row,
             availableAgents,
+            allAgentsMap,
             countMap
         )
     );
 
-    // Insert new records.
     const operations = preparedRows.map(row => ({
         updateOne: {
             filter: {
@@ -631,7 +454,7 @@ async function insertBatch(
     const result = await Lead.bulkWrite(
         operations,
         {
-            ordered: true
+            ordered: false
         }
     );
 
@@ -651,9 +474,7 @@ async function insertBatch(
 
 async function importCSV() {
     try {
-        await mongoose.connect(
-            process.env.DATABASE_URL
-        );
+        await mongoose.connect(process.env.DATABASE_URL);
 
         console.log("Local DB connected");
 
@@ -662,11 +483,10 @@ async function importCSV() {
             Lead.collection.name
         );
 
+        // 1. Available agents
+        const availableAgents = await getAvailableAgents();
 
-        // All agents and attendance loaded once.
-        const availableAgentList = await getAvailableAgents();
-
-        // Team mein existing number wale agents ka map.
+        // 2. All Team agents for CSV matching
         const allAgents = await Team.find({
             role: "agent",
             number: { $gt: 0 }
@@ -675,44 +495,29 @@ async function importCSV() {
         const allAgentsMap = new Map();
 
         allAgents.forEach(agent => {
-            const phone = normalizeAgentPhone(
-                agent.number
-            );
+            const phone = sanitizePhone(agent.number);
 
             if (phone) {
                 allAgentsMap.set(phone, agent);
             }
         });
 
-        const availableAgents = {
-            list: availableAgentList,
-            allAgentsMap
-        };
-
-        // Historical total lead counts.
-        const countMap = await getTotalAgentLeadCounts();
+        // 3. Read existing leads only ONCE
+        const {
+            existingPhoneSet,
+            countMap
+        } = await loadExistingLeadData();
 
         console.log(
-            "[CSV Import] Initial total lead counts:",
-            {
-                instagram: availableAgentList.map(agent => ({
-                    name: agent.name,
-                    total: countMap.get(
-                        `instagram_${normalizeAgentPhone(agent.number)}`
-                    ) || 0
-                })),
-
-                other: availableAgentList.map(agent => ({
-                    name: agent.name,
-                    total: countMap.get(
-                        `other_${normalizeAgentPhone(agent.number)}`
-                    ) || 0
-                }))
-            }
+            "[CSV Import] Initial agent lead counts:",
+            availableAgents.map(agent => ({
+                name: agent.name,
+                number: sanitizePhone(agent.number),
+                total: countMap.get(sanitizePhone(agent.number)) || 0
+            }))
         );
 
-        // CSV ko pehle memory mein read karke oldest-first sort karo.
-        // Newest records last insert honge.
+        // 4. Read CSV
         const allRows = [];
 
         const stream = fs.createReadStream(CSV_FILE).pipe(
@@ -730,35 +535,21 @@ async function importCSV() {
         for await (const row of stream) {
             totalRead++;
 
-            const phoneNumber = String(
-                row["Phone number"] || ""
-            ).trim();
+            const phoneNumber = sanitizePhone(row["Phone number"]);
 
             if (!phoneNumber) {
                 totalInvalid++;
                 continue;
             }
 
-            const source = String(
-                row["Source"] || ""
-            ).trim();
-
-            // Instagram AD Source ko Instagram lead indicator maana hai.
-            const isInstaGramLead = Boolean(
-                String(
-                    row["Instagram AD Source"] || ""
-                ).trim()
+            const agentPhone = sanitizePhone(
+                row["Agent Phone Number"]
             );
-
-            const leadType = resolveLeadType({
-                isInstaGramLead,
-                source
-            });
 
             const leadData = {
                 phoneNumber,
 
-                source,
+                source: String(row["Source"] || "").trim(),
 
                 date: normalizeLeadDate(
                     row["Customer Date Created"]
@@ -776,47 +567,32 @@ async function importCSV() {
                     row["Event Details"] || ""
                 ).trim(),
 
-                agent_phone: String(
-                    row["Agent Phone Number"] || ""
-                ).trim(),
+                agent_phone: agentPhone,
 
                 funnelStage: String(
                     row["Funnel stage"] || ""
-                ).trim(),
-
-                leadType
+                ).trim()
             };
 
             allRows.push({
                 leadData,
-
                 originalIndex: allRows.length,
-
                 sortDate: getLeadDateTimestamp(
                     row["Customer Date Created"]
                 )
             });
         }
 
-        // Oldest date first.
-        // Same date wale records CSV ke original order mein rahenge.
-        allRows.sort((a, b) => {
-            return (a.sortDate - b.sortDate) ||
-                (a.originalIndex - b.originalIndex);
-        });
-
-        console.log(
-            "[CSV Import] CSV rows loaded and sorted:",
-            allRows.length
+        // 5. Oldest first
+        allRows.sort((a, b) =>
+            (a.sortDate - b.sortDate) ||
+            (a.originalIndex - b.originalIndex)
         );
 
-        // Sequential batches: next batch tabhi chalega
-        // jab current batch complete ho jayega.
-        for (
-            let i = 0;
-            i < allRows.length;
-            i += BATCH_SIZE
-        ) {
+        console.log("[CSV Import] CSV rows loaded:", allRows.length);
+
+        // 6. Process batches
+        for (let i = 0; i < allRows.length; i += BATCH_SIZE) {
             const batch = allRows
                 .slice(i, i + BATCH_SIZE)
                 .map(item => item.leadData);
@@ -824,13 +600,13 @@ async function importCSV() {
             await insertBatch(
                 batch,
                 availableAgents,
-                countMap
+                allAgentsMap,
+                countMap,
+                existingPhoneSet
             );
         }
 
-        console.log(
-            "\n========== IMPORT COMPLETE =========="
-        );
+        console.log("\n========== IMPORT COMPLETE ==========");
 
         console.log({
             totalRead,
@@ -843,13 +619,12 @@ async function importCSV() {
         });
 
     } catch (error) {
-        console.error(
-            "CSV Import Error:",
-            error
-        );
+        console.error("CSV Import Error:", error);
 
     } finally {
-        await mongoose.disconnect();
+        if (mongoose.connection.readyState !== 0) {
+            await mongoose.disconnect();
+        }
 
         console.log("Database disconnected");
     }

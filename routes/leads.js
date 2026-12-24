@@ -6,12 +6,9 @@ const router = express.Router();
 const Order = require("../models/order");
 const CallLog = require('../models/callLogs');
 const Team = require("../models/team");
-<<<<<<< HEAD
 const Attendance = require("../models/attendence");
 const User = require("../models/user");
 const axios = require("axios");
-=======
->>>>>>> 41cf4d57f369ac24104a2079e6773426b4377f04
 const {
     computePriority,
     comparePriority,

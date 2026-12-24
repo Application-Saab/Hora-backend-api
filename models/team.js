@@ -28,15 +28,12 @@ const teamSchema = new mongoose.Schema(
             default: 0,
         },
 
-<<<<<<< HEAD
         role: {
             type: String,
             enum: ALLOWED_TAGS,
             default: "other",
         },
 
-=======
->>>>>>> 41cf4d57f369ac24104a2079e6773426b4377f04
         dob: {
             type: String,
             default: "",

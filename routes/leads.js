@@ -829,7 +829,6 @@ router.get("/admin-leads", async (req, res) => {
         ];
 
         // Convert date strings from DD/MM/YYYY into MongoDB dates
-        if (start || end || eventStart || eventEnd) {
             pipeline.push({
                 $addFields: {
                     parsedLeadDate: {
@@ -850,6 +849,7 @@ router.get("/admin-leads", async (req, res) => {
                     }
                 }
             });
+        if (start || end || eventStart || eventEnd) {
 
             const dateConditions = {};
 
@@ -881,7 +881,7 @@ router.get("/admin-leads", async (req, res) => {
         pipeline.push({
             $facet: {
                 data: [
-                    { $sort: { _id: -1 } },
+                    { $sort: { parsedLeadDate: -1, _id: -1 } },
                     { $skip: skip },
                     { $limit: pageLimit },
                     {

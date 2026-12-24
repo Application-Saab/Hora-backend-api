@@ -301,8 +301,7 @@ router.post('/toggle-status/:id', async (req, res, next) => {
 
                 const nextAgent = await pickNextAgentByBucket(
                     lead.leadType,
-                    availableAgents,
-                    oldAgentPhone
+                    availableAgents
                 );
 
                 if (!nextAgent) {

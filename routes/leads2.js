@@ -7,6 +7,9 @@ require("dotenv").config();
 const Lead = require("../models/leads2");
 const Team = require("../models/team");
 const Attendance = require("../models/attendence");
+const User = require("../models/user");
+
+const axios = require("axios");
 
 const path = require("path");
 
@@ -183,7 +186,7 @@ function isAgentAvailableToday(
     return { ok: true, reason: "available" };
 }
 
-async function getAvailableAgents() {
+async function getAvailableAgents(role = "eventPlanner") {
     const {
         dateStr,
         dayName,
@@ -191,7 +194,7 @@ async function getAvailableAgents() {
     } = getTodayIST();
 
     const agents = await Team.find({
-        role: "agent",
+        role,
         isActive: true,
         isPause: { $ne: true },
         number: { $gt: 0 }
@@ -323,66 +326,150 @@ function pickNextAgent(availableAgents, countMap) {
     return selectedAgent;
 }
 
+function toDoubleTickPhone(phone) {
+    const digits = String(phone || "").replace(/\D/g, "");
+    if (!digits) return "";
+    return digits.length === 10 ? `91${digits}` : digits;
+}
+
 // =====================================
 // PROCESS ONE LEAD
 // =====================================
 
-function prepareLeadAssignment(
+async function prepareLeadAssignment(
     leadData,
     availableAgents,
     allAgentsMap,
-    countMap
+    countMap,
+    userMap
 ) {
-    const csvAgentPhone = sanitizePhone(leadData.agent_phone);
+    try {
+        // 1. Find customer in User model
+        const user = userMap.get(leadData.phoneNumber);
 
-    // CSV agent Team mein mil gaya
-    if (csvAgentPhone) {
-        const matchedAgent = allAgentsMap.get(csvAgentPhone);
+        // 2. Decide assignment role
+        const isDtOwnerLead = [
+            user?.fromWonderland,
+            user?.fromWonderlandInternational,
+            user?.fromCapsule
+        ].some(value => value === true);
 
-        if (matchedAgent) {
-            leadData.agentName = matchedAgent.name;
-            leadData.agent_phone = sanitizePhone(matchedAgent.number);
+        const assignmentRole = isDtOwnerLead
+            ? "dtOwner"
+            : "eventPlanner";
 
-            totalAssignedFromCSV++;
+        const roleAgents = availableAgents[assignmentRole];
 
-            countMap.set(
-                leadData.agent_phone,
-                (countMap.get(leadData.agent_phone) || 0) + 1
+        console.log("[CSV Import] Assignment role:", {
+            customerPhone: leadData.phoneNumber,
+            userFound: !!user,
+            assignmentRole
+        });
+
+        // 3. Check CSV agent in selected role
+        const csvAgentPhone = sanitizePhone(leadData.agent_phone);
+
+        let nextAgent = null;
+        let assignedFromCSV = false;
+
+        if (csvAgentPhone) {
+            const matchedAgent = allAgentsMap.get(
+                `${assignmentRole}:${csvAgentPhone}`
             );
+
+            if (matchedAgent) {
+                nextAgent = matchedAgent;
+                assignedFromCSV = true;
+            }
+        }
+
+        // 4. If CSV agent not found, pick least-loaded available agent
+        if (!nextAgent) {
+            nextAgent = pickNextAgent(roleAgents, countMap);
+        }
+
+        if (!nextAgent) {
+            totalAssignmentFailed++;
+
+            console.log("[CSV Import] No agent available:", {
+                customerPhone: leadData.phoneNumber,
+                assignmentRole
+            });
+
+            leadData.agentName = "";
+            leadData.agent_phone = "";
 
             return leadData;
         }
 
-        console.log(
-            `[CSV Import] CSV agent not found. Reassigning: ${csvAgentPhone}`
+        // 5. Prepare DoubleTick payload
+        const dtCustomerPhone = toDoubleTickPhone(
+            leadData.phoneNumber
         );
-    }
 
-    // CSV agent missing: assign locally
-    const nextAgent = pickNextAgent(availableAgents, countMap);
+        const dtAgentPhone = toDoubleTickPhone(
+            nextAgent.number
+        );
 
-    if (!nextAgent) {
+        const payload = {
+            customerPhoneNumber: dtCustomerPhone,
+            assignedUserPhoneNumber: dtAgentPhone,
+            reassign: false
+        };
+
+        // 6. Call DoubleTick API
+        const { data, status } = await axios.post(
+            "https://public.doubletick.io/team-member/assign",
+            payload,
+            {
+                headers: {
+                    accept: "application/json",
+                    "content-type": "application/json",
+                    Authorization: process.env.DOUBLETICK_API_KEY
+                },
+                timeout: 10000
+            }
+        );
+
+        // 7. Save assignment after successful API call
+        leadData.agentName = nextAgent.name;
+        leadData.agent_phone = sanitizePhone(nextAgent.number);
+
+        // 8. Update counts
+        countMap.set(
+            leadData.agent_phone,
+            (countMap.get(leadData.agent_phone) || 0) + 1
+        );
+
+        if (assignedFromCSV) {
+            totalAssignedFromCSV++;
+        } else {
+            totalReassigned++;
+        }
+
+        console.log("[CSV Import] DoubleTick assignment successful:", {
+            customerPhone: dtCustomerPhone,
+            agentName: nextAgent.name,
+            agentPhone: dtAgentPhone,
+            assignmentRole,
+            status
+        });
+
+        return leadData;
+
+    } catch (error) {
         totalAssignmentFailed++;
+
+        console.error("[CSV Import] DoubleTick assignment failed:", {
+            customerPhone: leadData.phoneNumber,
+            error: error.response?.data || error.message
+        });
 
         leadData.agentName = "";
         leadData.agent_phone = "";
 
         return leadData;
     }
-
-    const agentPhone = sanitizePhone(nextAgent.number);
-
-    countMap.set(
-        agentPhone,
-        (countMap.get(agentPhone) || 0) + 1
-    );
-
-    leadData.agentName = nextAgent.name;
-    leadData.agent_phone = agentPhone;
-
-    totalReassigned++;
-
-    return leadData;
 }
 
 // =====================================
@@ -430,12 +517,33 @@ async function insertBatch(
     if (!newRows.length) return;
 
     // Assignment is synchronous; no unnecessary concurrency workers
-    const preparedRows = newRows.map(row =>
-        prepareLeadAssignment(
-            row,
-            availableAgents,
-            allAgentsMap,
-            countMap
+    const users = await User.find({
+        phone: {
+            $in: newRows.map(row => row.phoneNumber)
+        }
+    })
+        .select("phone fromWonderland fromWonderlandInternational fromCapsule")
+        .lean();
+
+    const userMap = new Map();
+
+    users.forEach(user => {
+        const phone = sanitizePhone(user.phone);
+
+        if (phone) {
+            userMap.set(phone, user);
+        }
+    });
+
+    const preparedRows = await Promise.all(
+        newRows.map(row =>
+            prepareLeadAssignment(
+                row,
+                availableAgents,
+                allAgentsMap,
+                countMap,
+                userMap
+            )
         )
     );
 
@@ -483,12 +591,13 @@ async function importCSV() {
             Lead.collection.name
         );
 
-        // 1. Available agents
-        const availableAgents = await getAvailableAgents();
+        const availableAgents = {
+            eventPlanner: await getAvailableAgents("eventPlanner"),
+            dtOwner: await getAvailableAgents("dtOwner")
+        };
 
-        // 2. All Team agents for CSV matching
         const allAgents = await Team.find({
-            role: "agent",
+            role: { $in: ["eventPlanner", "dtOwner"] },
             number: { $gt: 0 }
         }).lean();
 
@@ -498,7 +607,7 @@ async function importCSV() {
             const phone = sanitizePhone(agent.number);
 
             if (phone) {
-                allAgentsMap.set(phone, agent);
+                allAgentsMap.set(`${agent.role}:${phone}`, agent);
             }
         });
 
@@ -510,11 +619,18 @@ async function importCSV() {
 
         console.log(
             "[CSV Import] Initial agent lead counts:",
-            availableAgents.map(agent => ({
-                name: agent.name,
-                number: sanitizePhone(agent.number),
-                total: countMap.get(sanitizePhone(agent.number)) || 0
-            }))
+            {
+                eventPlanner: availableAgents.eventPlanner.map(agent => ({
+                    name: agent.name,
+                    number: sanitizePhone(agent.number),
+                    total: countMap.get(sanitizePhone(agent.number)) || 0
+                })),
+                dtOwner: availableAgents.dtOwner.map(agent => ({
+                    name: agent.name,
+                    number: sanitizePhone(agent.number),
+                    total: countMap.get(sanitizePhone(agent.number)) || 0
+                }))
+            }
         );
 
         // 4. Read CSV

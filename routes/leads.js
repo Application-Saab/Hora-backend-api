@@ -827,8 +827,6 @@ router.get("/admin-leads", async (req, res) => {
             { $match: query }
         ];
 
-        // Convert date strings from DD/MM/YYYY into MongoDB dates
-        if (start || end || eventStart || eventEnd) {
             pipeline.push({
                 $addFields: {
                     parsedLeadDate: {
@@ -850,37 +848,31 @@ router.get("/admin-leads", async (req, res) => {
                 }
             });
 
-            const dateConditions = {};
+            if (start || end || eventStart || eventEnd) {
+                const dateConditions = {};
 
-            if (start || end) {
-                dateConditions.parsedLeadDate = {};
+                if (start || end) {
+                    dateConditions.parsedLeadDate = {};
 
-                if (start) dateConditions.parsedLeadDate.$gte = start;
-                if (end) dateConditions.parsedLeadDate.$lte = end;
-            }
-
-            if (eventStart || eventEnd) {
-                dateConditions.parsedEventDate = {};
-
-                if (eventStart) {
-                    dateConditions.parsedEventDate.$gte = eventStart;
+                    if (start) dateConditions.parsedLeadDate.$gte = start;
+                    if (end) dateConditions.parsedLeadDate.$lte = end;
                 }
 
-                if (eventEnd) {
-                    dateConditions.parsedEventDate.$lte = eventEnd;
-                }
-            }
+                if (eventStart || eventEnd) {
+                    dateConditions.parsedEventDate = {};
 
-            pipeline.push({
-                $match: dateConditions
-            });
-        }
+                    if (eventStart) dateConditions.parsedEventDate.$gte = eventStart;
+                    if (eventEnd) dateConditions.parsedEventDate.$lte = eventEnd;
+                }
+
+                pipeline.push({ $match: dateConditions });
+            }
 
         // Pagination and count
         pipeline.push({
             $facet: {
                 data: [
-                    { $sort: { _id: -1 } },
+                    { $sort: { parsedLeadDate: -1, _id: -1 } },
                     { $skip: skip },
                     { $limit: pageLimit },
                     {
@@ -1731,12 +1723,12 @@ function isAgentAvailableToday(
     return { ok: true, reason: "available" };
 }
 
-async function getAvailableAgents() {
+async function getAvailableAgents(role = "eventPlanner") {
 
     const { dateStr, dayName, currentMinutes } = getTodayIST();
 
     const agents = await Team.find({
-        role: "agent",
+        role,
         isActive: true,
         isPause: { $ne: true },
         number: { $gt: 0 }

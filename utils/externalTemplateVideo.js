@@ -61,19 +61,57 @@ const runFfmpeg = (args) =>
     );
   });
 
+/* ---------- video text timing ---------- */
+// Frontend ek hi "overlay" file mein kai PNG jod kar bhejta hai. Unhe alag karo.
+const splitPngs = (buffer) => {
+  const parts = [];
+  let start = 0;
+  while (start + 8 < buffer.length) {
+    let pos = start + 8; // PNG signature
+    let type = "";
+    while (type !== "IEND" && pos + 8 <= buffer.length) {
+      const length = buffer.readUInt32BE(pos);
+      type = buffer.toString("ascii", pos + 4, pos + 8);
+      pos += 12 + length;
+    }
+    parts.push(buffer.subarray(start, pos));
+    start = pos;
+  }
+  return parts;
+};
+
+// Frontend ke readTimings jaisa hi (order same hona zaroori hai)
+const readTimings = (css = "") => {
+  const map = new Map();
+  for (const m of css.matchAll(/--show-at:\s*([\d.]+);\s*--hide-at:\s*([\d.]+)/g)) {
+    const show = Number(m[1]) || 0;
+    const hide = Number(m[2]) || 0;
+    if (show || hide) map.set(`${show}_${hide}`, { show, hide });
+  }
+  return [...map.values()].sort((a, b) => a.show - b.show || a.hide - b.hide);
+};
+
 // bg video ko overlay ke size par laao, upar transparent PNG lagao
-const composeMp4 = async ({ inputPath, overlayPath, outPath, width, height }) => {
+// overlayPaths[0] hamesha dikhta hai, overlayPaths[i] sirf timings[i - 1] ke time par
+const composeMp4 = async ({ inputPath, overlayPaths, timings, outPath, width, height }) => {
   const w = even(Math.min(1920, width || 1080));
   const h = even(Math.min(3414, height || 1920));
 
   await runFfmpeg([
     "-y",
     "-i", inputPath,
-    "-i", overlayPath,
+    ...overlayPaths.flatMap((p) => ["-i", p]),
     "-filter_complex",
     // bg video ko overlay ke size par (bicubic/lanczos), overlay already isi size ki hai
     `[0:v]scale=${w}:${h}:flags=lanczos+accurate_rnd+full_chroma_int,setsar=1[bg];` +
-      `[bg][1:v]overlay=0:0:format=auto,format=yuv420p[v]`,
+      `[bg][1:v]overlay=0:0:format=auto[v0];` +
+      timings
+        .map(({ show, hide }, i) => {
+          const when = hide ? `gte(t,${show})*lt(t,${hide})` : `gte(t,${show})`;
+          return `[v${i}][${i + 2}:v]overlay=0:0:format=auto:enable='${when}'[v${i + 1}];`;
+        })
+        .join("") +
+      `[v${timings.length}]format=yuv420p[v]`,
     "-map", "[v]",
     "-map", "0:a?", // audio ho to rakho
     "-c:v", "libx264",
@@ -106,7 +144,7 @@ const startVideoCompose = ({ eventId, userId, templateId, jobId, overlayBuffer, 
     try {
       // 1. Template ki bg video (server par local file)
       const template = await TemplateMaster.findById(templateId)
-        .select("configs.bgVideoName")
+        .select("configs.bgVideoName configs.cssCode")
         .lean();
       const bgVideoName = template?.configs?.bgVideoName;
       if (!bgVideoName) throw new Error("Template mein bgVideoName nahi hai");
@@ -115,10 +153,16 @@ const startVideoCompose = ({ eventId, userId, templateId, jobId, overlayBuffer, 
       if (!fs.existsSync(inputPath)) throw new Error(`Bg video file nahi mili: ${inputPath}`);
 
       // 2. Overlay + ffmpeg
-      const overlayPath = path.join(dir, "overlay.png");
       const outPath = path.join(dir, "out.mp4");
-      await fsp.writeFile(overlayPath, overlayBuffer);
-      await composeMp4({ inputPath, overlayPath, outPath, width, height });
+      const images = splitPngs(overlayBuffer);
+      // 1 PNG = bina timing wala template (ya purana frontend): sab kuch hamesha dikhega
+      const timings = images.length > 1 ? readTimings(template.configs.cssCode) : [];
+      if (images.length !== timings.length + 1) {
+        throw new Error(`Overlay ${images.length} mile, timings ${timings.length}: match nahi hue`);
+      }
+      const overlayPaths = images.map((_, i) => path.join(dir, `overlay_${i}.png`));
+      await Promise.all(images.map((image, i) => fsp.writeFile(overlayPaths[i], image)));
+      await composeMp4({ inputPath, overlayPaths, timings, outPath, width, height });
 
       // 3. S3 upload
       const upload = await s3

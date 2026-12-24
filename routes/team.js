@@ -2,14 +2,6 @@ const express = require('express');
 const router = express.Router();
 const team = require('../models/team');
 const Attendance = require("../models/attendence.js")
-const Lead = require("../models/leads")
-const axios = require("axios");
-const {
-    normalizeAgentPhone,
-    toDoubleTickPhone,
-    getAvailableAgents,
-    pickNextAgentByBucket
-} = require("./leads");
 
 router.get('/getAll', async (req, res, next) => {
     try {
@@ -41,8 +33,7 @@ router.post("/add", async (req, res, next) => {
             alternativeNumber,
             dob,
             address,
-            weekOff,
-            role,
+            weekOff
         } = req.body;
 
         const newTeam = new team({
@@ -54,7 +45,6 @@ router.post("/add", async (req, res, next) => {
             dob: dob || "",
             address: address || "",
             weekOff: weekOff || "",
-            role: role || "",
         });
 
         const savedTeam = await newTeam.save();
@@ -238,9 +228,6 @@ router.post('/toggle-status/:id', async (req, res, next) => {
             return res.status(404).json({ error: true, message: "Team not found" });
         }
 
-        const wasActive = member.isActive;
-        const oldAgentPhone = member.number;
-
         const openPeriod = member.inactivePeriods.find(p => !p.to);
 
         if (!openPeriod) {
@@ -378,7 +365,6 @@ router.post('/toggle-status/:id', async (req, res, next) => {
             error: false,
             message: member.isActive ? "Member activated" : "Member marked inactive",
             data: member,
-            redistribution,
         });
     } catch (error) {
         next(error);

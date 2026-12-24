@@ -6,9 +6,12 @@ const router = express.Router();
 const Order = require("../models/order");
 const CallLog = require('../models/callLogs');
 const Team = require("../models/team");
+<<<<<<< HEAD
 const Attendance = require("../models/attendence");
 const User = require("../models/user");
 const axios = require("axios");
+=======
+>>>>>>> 41cf4d57f369ac24104a2079e6773426b4377f04
 const {
     computePriority,
     comparePriority,
@@ -1905,10 +1908,7 @@ function toDoubleTickPhone(phone) {
     return digits.length === 10 ? `91${digits}` : digits;
 }
 
-router.post("/assign-lead-agent", async (req, res) => {
-    const reqId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const startTime = Date.now();
-
+router.post('/assign-lead-agent', async (req, res) => {
     try {
         const {
             customerPhone,
@@ -1921,10 +1921,7 @@ router.post("/assign-lead-agent", async (req, res) => {
         });
 
         if (!customerPhone) {
-            return res.status(400).json({
-                success: false,
-                message: "customerPhone is required",
-            });
+            return res.status(400).json({ success: false, message: "customerPhone is required" });
         }
 
         const sanitizedPhone = sanitizePhone(customerPhone);
@@ -2051,18 +2048,16 @@ router.post("/assign-lead-agent", async (req, res) => {
 
         const lead = await upsertLead(
             { phoneNumber: sanitizedPhone },
-            { $set: setFields }
+            {
+                $set: {
+                    phoneNumber: sanitizedPhone,
+                    source: source,
+                    date: customerCreatedDate
+                }
+            }
         );
 
-        console.log(`[RR-Assign][${reqId}] Completed in ${Date.now() - startTime}ms`, {
-            leadId: lead?._id,
-            leadType: lead?.leadType,
-            agentName: lead?.agentName,
-            agent_phone: lead?.agent_phone,
-            assignmentOk: assignment?.assigned,
-        });
-
-        return res.status(200).json({
+        res.status(200).json({
             success: true,
             message: "Lead agent assignment processed successfully",
             data: lead,
@@ -2117,8 +2112,6 @@ router.post('/upsert-source-date', async (req, res) => {
         res.status(500).json({ success: false, error: error.message });
     }
 });
-
-
 
 router.post('/upsert-source-date-funnel', async (req, res) => {
     try {
@@ -2604,9 +2597,5 @@ router.get("/priority/leads", async (req, res) => {
 
 module.exports = {
     router,
-    syncLeadsFromSheet,
-    normalizeAgentPhone,
-    toDoubleTickPhone,
-    getAvailableAgents,
-    pickNextAgentByBucket,
+    syncLeadsFromSheet
 };

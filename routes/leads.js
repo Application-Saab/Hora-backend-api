@@ -6,6 +6,9 @@ const router = express.Router();
 const Order = require("../models/order");
 const CallLog = require('../models/callLogs');
 const Team = require("../models/team");
+const Attendance = require("../models/attendence");
+const User = require("../models/user");
+const axios = require("axios");
 const {
     computePriority,
     comparePriority,
@@ -134,7 +137,7 @@ async function syncLeadsFromSheet() {
 
             const agentPhone = teamMember?.number
                 ? sanitizePhone(teamMember.number)
-            : null;
+                : null;
 
             leadsToInsert.push({
                 phoneNumber: sanitizePhone(rawPhone),
@@ -493,7 +496,8 @@ const fetchAgentAnalyticsFast = async (groupByField, startDate, endDate) => {
     };
 
     let leads = await Lead.find(leadQuery, {
-        agentName: 1, [groupByField]: 1, date: 1, eventDetails: 1, orderSummary: 1, eventDate: 1 }).lean();
+        agentName: 1, [groupByField]: 1, date: 1, eventDetails: 1, orderSummary: 1, eventDate: 1
+    }).lean();
 
     // In-memory Date range filter for Leads ("DD/MM/YYYY")
     if (start || end) {
@@ -517,7 +521,8 @@ const fetchAgentAnalyticsFast = async (groupByField, startDate, endDate) => {
 
         if (!statsMap[key]) {
             statsMap[key] = {
-                displayName: rawName, totalLeadsAssigned: 0, orderConfirmed: 0, eventDetailsCount: 0, orderSummaryCount: 0, eventDateCount: 0 };
+                displayName: rawName, totalLeadsAssigned: 0, orderConfirmed: 0, eventDetailsCount: 0, orderSummaryCount: 0, eventDateCount: 0
+            };
         }
         statsMap[key].totalLeadsAssigned++;
 
@@ -619,41 +624,41 @@ const fetchAgentAnalyticsFast = async (groupByField, startDate, endDate) => {
     return { totalLeads: leads.length, list };
 };
 
-router.get("/agent-analytics",async (req, res) => {
-        try {
-            const {
+router.get("/agent-analytics", async (req, res) => {
+    try {
+        const {
+            startDate,
+            endDate
+        } = req.query;
+        const analyticsData =
+            await fetchAgentAnalyticsFast(
+                "agentName",
                 startDate,
                 endDate
-            } = req.query;
-            const analyticsData =
-                await fetchAgentAnalyticsFast(
-                    "agentName",
-                    startDate,
-                    endDate
-                );
-            return res.status(200).json({
-                error: false,
-                message:
-                    "Agent analytics fetched successfully",
-                totalLeads:
-                    analyticsData.totalLeads,
-                data:
-                    analyticsData.list
-            });
-        } catch (error) {
-            console.error(
-                "Error fetching agent analytics:",
-                error
             );
-            return res.status(500).json({
-                error: true,
-                message:
-                    "Server error fetching agent analytics",
-                details:
-                    error.message
-            });
-        }
+        return res.status(200).json({
+            error: false,
+            message:
+                "Agent analytics fetched successfully",
+            totalLeads:
+                analyticsData.totalLeads,
+            data:
+                analyticsData.list
+        });
+    } catch (error) {
+        console.error(
+            "Error fetching agent analytics:",
+            error
+        );
+        return res.status(500).json({
+            error: true,
+            message:
+                "Server error fetching agent analytics",
+            details:
+                error.message
+        });
     }
+}
 );
 
 router.get("/source-analytics", async (req, res) => {
@@ -826,27 +831,27 @@ router.get("/admin-leads", async (req, res) => {
         ];
 
         // Convert date strings from DD/MM/YYYY into MongoDB dates
-        if (start || end || eventStart || eventEnd) {
-            pipeline.push({
-                $addFields: {
-                    parsedLeadDate: {
-                        $dateFromString: {
-                            dateString: "$date",
-                            format: "%d/%m/%Y",
-                            onError: null,
-                            onNull: null
-                        }
-                    },
-                    parsedEventDate: {
-                        $dateFromString: {
-                            dateString: "$eventDate",
-                            format: "%d/%m/%Y",
-                            onError: null,
-                            onNull: null
-                        }
+        pipeline.push({
+            $addFields: {
+                parsedLeadDate: {
+                    $dateFromString: {
+                        dateString: "$date",
+                        format: "%d/%m/%Y",
+                        onError: null,
+                        onNull: null
+                    }
+                },
+                parsedEventDate: {
+                    $dateFromString: {
+                        dateString: "$eventDate",
+                        format: "%d/%m/%Y",
+                        onError: null,
+                        onNull: null
                     }
                 }
-            });
+            }
+        });
+        if (start || end || eventStart || eventEnd) {
 
             const dateConditions = {};
 
@@ -878,7 +883,7 @@ router.get("/admin-leads", async (req, res) => {
         pipeline.push({
             $facet: {
                 data: [
-                    { $sort: { _id: -1 } },
+                    { $sort: { parsedLeadDate: -1, _id: -1 } },
                     { $skip: skip },
                     { $limit: pageLimit },
                     {
@@ -889,7 +894,7 @@ router.get("/admin-leads", async (req, res) => {
                             date: 1,
                             eventDate: 1,
                             orderSummary: 1,
-                            eventDetails:1,
+                            eventDetails: 1,
                         }
                     }
                 ],
@@ -970,7 +975,7 @@ router.get("/admin-leads", async (req, res) => {
         });
     } catch (error) {
         console.error("Error fetching leads:", error);
-        
+
 
         return res.status(500).json({
             error: true,
@@ -1026,7 +1031,7 @@ router.get('/leads', async (req, res) => {
         const [totalLeads, leads] = await Promise.all([
             Lead.countDocuments(query),
             Lead.find(query)
-                .sort({ date: -1, _id: -1 })   
+                .sort({ date: -1, _id: -1 })
                 .skip(skip)
                 .limit(limit)
                 .select('name agentName phone phoneNumber status source agent_phone date')
@@ -1381,7 +1386,7 @@ router.get("/reports/dashboard", async (req, res) => {
 
             return {
                 id: String(lead._id),
-                name: lead.phoneNumber || "Unknown", 
+                name: lead.phoneNumber || "Unknown",
                 phone: lead.phoneNumber || "",
                 source: lead.source || "Unknown",
                 status: convertedPhones.has(phone) ? "Converted" : "",
@@ -1598,6 +1603,486 @@ router.post('/upsert-order-details', async (req, res) => {
     }
 });
 
+function resolveLeadType({ isInstaGramLead, source }) {
+    if (
+        isInstaGramLead === true ||
+        isInstaGramLead === "true"
+    ) {
+        return "instagram";
+    }
+
+    if (source == "Website login users") {
+        return "websiteLoginUser";
+    }
+
+    return "other";
+}
+
+function getTodayIST() {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        weekday: "long",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23"
+    }).formatToParts(new Date());
+
+    const values = {};
+
+    parts.forEach(part => {
+        values[part.type] = part.value;
+    });
+
+    return {
+        dateStr: `${values.year}-${values.month}-${values.day}`,
+        dayName: values.weekday.toLowerCase(),
+        currentMinutes:
+            Number(values.hour) * 60 + Number(values.minute)
+    };
+}
+
+function isAgentAvailableToday(
+    agent,
+    attendance,
+    dateStr,
+    dayName,
+    currentMinutes
+) {
+
+    if (!agent.isActive || agent.isPause) {
+        return { ok: false, reason: "inactiveOrPaused" };
+    }
+
+    if (
+        agent.weekOff &&
+        agent.weekOff.trim().toLowerCase() === dayName
+    ) {
+        return { ok: false, reason: "weekOff" };
+    }
+
+    const matchedPeriod = (agent.inactivePeriods || []).find(period => {
+        return period?.from &&
+            period.from <= dateStr &&
+            (!period.to || period.to >= dateStr);
+    });
+
+    if (matchedPeriod) {
+        return { ok: false, reason: "inactivePeriod" };
+    }
+
+    if (!attendance) {
+        return { ok: true, reason: "available" };
+    }
+
+    if (["Absent", "Holiday"].includes(attendance.status)) {
+        return {
+            ok: false,
+            reason: `attendance:${attendance.status}`
+        };
+    }
+
+    if (attendance.status === "Leave") {
+
+        if (attendance.leaveType === "Full Day") {
+            return { ok: false, reason: "fullDayLeave" };
+        }
+
+        if (attendance.leaveType === "Half Day") {
+
+            const reason = String(attendance.reason || "");
+
+            const session =
+                attendance.halfDaySession ||
+                reason.match(/First Half|Second Half/i)?.[0] ||
+                "";
+
+            if (/First Half/i.test(session)) {
+
+                if (currentMinutes < 12 * 60) {
+                    return {
+                        ok: false,
+                        reason: "firstHalfLeave"
+                    };
+                }
+
+                return { ok: true, reason: "availableAfterFirstHalf" };
+            }
+
+            if (/Second Half/i.test(session)) {
+
+                if (currentMinutes >= 12 * 60) {
+                    return {
+                        ok: false,
+                        reason: "secondHalfLeave"
+                    };
+                }
+
+                return { ok: true, reason: "availableBeforeSecondHalf" };
+            }
+
+            return {
+                ok: false,
+                reason: "halfDaySessionMissing"
+            };
+        }
+
+        return { ok: false, reason: "unknownLeaveType" };
+    }
+
+    return { ok: true, reason: "available" };
+}
+
+async function getAvailableAgents(role = "eventPlanner") {
+
+    const { dateStr, dayName, currentMinutes } = getTodayIST();
+
+    const agents = await Team.find({
+        role: role,
+        isActive: true,
+        isPause: { $ne: true },
+        number: { $gt: 0 }
+    })
+        .sort({ _id: 1 })
+        .lean();
+
+    if (!agents.length) {
+        console.log("[RR-Assign] No active agents found.");
+        return [];
+    }
+
+    const leaves = await Attendance.find({
+        memberId: { $in: agents.map(a => a._id) },
+        date: dateStr,
+        status: { $in: ["Absent", "Leave", "Holiday"] }
+    })
+        .select("memberId status leaveType halfDaySession reason updatedAt")
+        .sort({ updatedAt: -1 })
+        .lean();
+
+    const attendanceMap = new Map();
+
+    leaves.forEach(leave => {
+        const id = String(leave.memberId);
+
+        if (!attendanceMap.has(id)) {
+            attendanceMap.set(id, leave);
+        }
+    });
+
+    const skipped = [];
+
+    const available = agents.filter(agent => {
+
+        const attendance = attendanceMap.get(String(agent._id));
+
+        const check = isAgentAvailableToday(
+            agent,
+            attendance,
+            dateStr,
+            dayName,
+            currentMinutes
+        );
+
+        if (!check.ok) {
+
+            skipped.push({
+                name: agent.name,
+                number: agent.number,
+                reason: check.reason
+            });
+
+            return false;
+        }
+
+        return true;
+    });
+
+    console.log(
+        `[RR-Assign] ${dateStr} ${dayName} ${Math.floor(currentMinutes / 60)}:${String(currentMinutes % 60).padStart(2, "0")}`,
+        {
+            totalActive: agents.length,
+            available: available.length,
+            filteredAvailableAgents: available.map(a => ({
+                name: a.name,
+                number: a.number
+            })),
+            skippedAgents: skipped
+        }
+    );
+
+    return available;
+}
+
+
+function normalizeAgentPhone(phone) {
+    return String(phone || "")
+        .replace(/\D/g, "")
+        .slice(-10);
+}
+
+async function pickNextAgentByBucket(
+    leadType,
+    availableAgents = null,
+) {
+    const bucket = leadType === "instagram" ? "instagram" : "other";
+
+    const agents = availableAgents || await getAvailableAgents();
+
+    if (!agents.length) {
+        console.log(`[RR-Assign] No available agents in ${bucket} bucket.`);
+        return null;
+    }
+    const { dateStr } = getTodayIST();
+    const startOfDay = new Date(`${dateStr}T00:00:00+05:30`);
+    const endOfDay = new Date(startOfDay.getTime() + 24 * 60 * 60 * 1000);
+
+    const bucketFilter =
+        bucket === "instagram"
+            ? {
+                leadType: "instagram",
+                agent_phone: { $exists: true, $ne: "" }
+            }
+            : {
+                leadType: { $ne: "instagram" },
+                agent_phone: { $exists: true, $ne: "" }
+            };
+
+    const counts = await Lead.aggregate([
+        {
+            $match: {
+                ...bucketFilter,
+                createdAt: {
+                    $gte: startOfDay,
+                    $lt: endOfDay
+                }
+            }
+        },
+        {
+            $group: {
+                _id: "$agent_phone",
+                total: { $sum: 1 }
+            }
+        }
+    ]);
+
+    const countMap = new Map();
+
+    counts.forEach(item => {
+        countMap.set(
+            normalizeAgentPhone(item._id),
+            item.total
+        );
+    });
+
+    const sortedAgents = agents.map(agent => ({
+        ...agent,
+        leadCount: countMap.get(
+            normalizeAgentPhone(agent.number)
+        ) || 0
+    }));
+
+    sortedAgents.sort((a, b) => a.leadCount - b.leadCount);
+
+    const nextAgent = sortedAgents[0];
+
+    console.log(`[RR-Assign] TODAY'S LEAST LOADED AGENT: ${bucket}`, {
+        date: dateStr,
+        agentDistribution: sortedAgents.map(a => ({
+            name: a.name,
+            number: a.number,
+            todayLeads: a.leadCount
+        })),
+        selectedAgent: nextAgent.name
+    });
+
+    return nextAgent;
+}
+
+function toDoubleTickPhone(phone) {
+    const digits = String(phone || "").replace(/\D/g, "");
+    if (!digits) return "";
+    return digits.length === 10 ? `91${digits}` : digits;
+}
+
+router.post("/assign-lead-agent", async (req, res) => {
+    const reqId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const startTime = Date.now();
+
+    try {
+        const {
+            customerPhone,
+            isInstaGramLead = false,
+        } = req.body;
+
+        console.log(`[RR-Assign][${reqId}] Incoming request`, {
+            customerPhone,
+            isInstaGramLead,
+        });
+
+        if (!customerPhone) {
+            return res.status(400).json({
+                success: false,
+                message: "customerPhone is required",
+            });
+        }
+
+        const sanitizedPhone = sanitizePhone(customerPhone);
+
+
+        const user = await User.findOne({
+            phone: sanitizedPhone
+        })
+            .select("fromWonderland fromCapsule fromWonderlandInternational")
+            .lean();
+
+        const isDtOwnerLead = [
+            user?.fromWonderland,
+            user?.fromCapsule,
+            user?.fromWonderlandInternational
+        ].some(value => value === true);
+
+        const assignmentRole = isDtOwnerLead
+            ? "dtOwner"
+            : "eventPlanner";
+
+        console.log(`[RR-Assign][${reqId}] Assignment role check`, {
+            customerPhone: sanitizedPhone,
+            isDtOwnerLead,
+            assignmentRole,
+            userFlags: {
+                fromWonderland: user?.fromWonderland,
+                fromCapsule: user?.fromCapsule,
+                fromWonderlandInternational: user?.fromWonderlandInternational
+            }
+        });
+
+        const existingLead = await Lead.findOne({
+            phoneNumber: sanitizedPhone
+        }).select("source").lean();
+
+        const leadType = resolveLeadType({
+            isInstaGramLead,
+            source: existingLead?.source
+        });
+
+        const setFields = {
+            phoneNumber: sanitizedPhone,
+            leadType,
+        };
+
+        let assignment = null;
+
+        const availableAgents = await getAvailableAgents(assignmentRole);
+
+        const nextAgent = await pickNextAgentByBucket(
+            leadType,
+            availableAgents
+        );
+
+        if (!nextAgent) {
+            assignment = {
+                assigned: false,
+                reason: "NO_AVAILABLE_AGENT_TODAY",
+            };
+        } else {
+            const dtCustomerPhone = toDoubleTickPhone(sanitizedPhone);
+            const dtAgentPhone = toDoubleTickPhone(nextAgent.number);
+
+            const payload = {
+                customerPhoneNumber: dtCustomerPhone,
+                assignedUserPhoneNumber: dtAgentPhone,
+                reassign: false,
+            };
+
+            if (process.env.DOUBLETICK_WABA_NUMBER) {
+                payload.wabaNumber = toDoubleTickPhone(
+                    process.env.DOUBLETICK_WABA_NUMBER
+                );
+            }
+
+            try {
+                const { data, status } = await axios.post(
+                    "https://public.doubletick.io/team-member/assign",
+                    payload,
+                    {
+                        headers: {
+                            accept: "application/json",
+                            "content-type": "application/json",
+                            Authorization: process.env.DOUBLETICK_API_KEY,
+                        },
+                        timeout: 10000,
+                    }
+                );
+
+                setFields.agentName = nextAgent.name;
+                setFields.agent_phone = dtAgentPhone;
+
+                assignment = {
+                    assigned: true,
+                    bucket: leadType === "instagram" ? "instagram" : "other",
+                    agentName: nextAgent.name,
+                    agent_phone: dtAgentPhone,
+                    doubleTickResponse: data,
+                };
+
+                console.log(`[RR-Assign][${reqId}] DoubleTick success`, {
+                    status,
+                    agentName: nextAgent.name,
+                    agent_phone: dtAgentPhone,
+                });
+
+            } catch (dtError) {
+                const errDetail =
+                    dtError.response?.data || dtError.message;
+
+                console.error(`[RR-Assign][${reqId}] DoubleTick failed`, {
+                    status: dtError.response?.status || null,
+                    error: errDetail,
+                });
+
+                assignment = {
+                    assigned: false,
+                    bucket: leadType === "instagram" ? "instagram" : "other",
+                    error: errDetail,
+                };
+            }
+        }
+
+        const lead = await upsertLead(
+            { phoneNumber: sanitizedPhone },
+            { $set: setFields }
+        );
+
+        console.log(`[RR-Assign][${reqId}] Completed in ${Date.now() - startTime}ms`, {
+            leadId: lead?._id,
+            leadType: lead?.leadType,
+            agentName: lead?.agentName,
+            agent_phone: lead?.agent_phone,
+            assignmentOk: assignment?.assigned,
+        });
+
+        return res.status(200).json({
+            success: true,
+            message: "Lead agent assignment processed successfully",
+            data: lead,
+            assignment,
+        });
+
+    } catch (error) {
+        console.error(`[RR-Assign][${reqId}] Route error`, {
+            message: error.message,
+            stack: error.stack,
+        });
+
+        return res.status(500).json({
+            success: false,
+            error: error.message,
+        });
+    }
+});
 
 router.post('/upsert-source-date', async (req, res) => {
     try {
@@ -1634,6 +2119,8 @@ router.post('/upsert-source-date', async (req, res) => {
         res.status(500).json({ success: false, error: error.message });
     }
 });
+
+
 
 router.post('/upsert-source-date-funnel', async (req, res) => {
     try {
@@ -2119,5 +2606,9 @@ router.get("/priority/leads", async (req, res) => {
 
 module.exports = {
     router,
-    syncLeadsFromSheet
+    syncLeadsFromSheet,
+    normalizeAgentPhone,
+    toDoubleTickPhone,
+    getAvailableAgents,
+    pickNextAgentByBucket,
 };

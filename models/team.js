@@ -9,8 +9,6 @@ const inactivePeriodSchema = new mongoose.Schema(
     { _id: true }
 );
 
-const ALLOWED_TAGS = ["eventPlanner", "businessDevelopment", "tech", "dtOwner", "other"];
-
 const teamSchema = new mongoose.Schema(
     {
         name: {

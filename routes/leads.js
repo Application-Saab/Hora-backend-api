@@ -8,7 +8,7 @@ const CallLog = require('../models/callLogs');
 const Team = require("../models/team");
 const Attendance = require("../models/attendence");
 const User = require("../models/user");
-const LeadRotation = require("../models/leadRotation");
+const LeadRotation = require("../models/leadsRotation");
 const axios = require("axios");
 const {
     computePriority,
@@ -2012,7 +2012,7 @@ router.post("/assign-lead-agent", async (req, res) => {
                     await markRoundRobinSuccess(assignmentRole);
 
                     setFields.agentName = nextAgent.name;
-                    setFields.agent_phone = dtAgentPhone;
+                    setFields.agent_phone = normalizeAgentPhone(nextAgent.number);
                     setFields.assignedAt = new Date();
 
                     assignment = {

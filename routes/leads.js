@@ -8,6 +8,7 @@ const CallLog = require('../models/callLogs');
 const Team = require("../models/team");
 const Attendance = require("../models/attendence");
 const User = require("../models/user");
+const LeadRotation = require("../models/leadRotation");
 const axios = require("axios");
 const {
     computePriority,
@@ -1603,6 +1604,24 @@ router.post('/upsert-order-details', async (req, res) => {
     }
 });
 
+const assignmentQueues = new Map();
+
+async function runInRoleQueue(role, task) {
+    const previous = assignmentQueues.get(role) || Promise.resolve();
+
+    const current = previous.catch(() => { }).then(task);
+
+    assignmentQueues.set(role, current);
+
+    try {
+        return await current;
+    } finally {
+        if (assignmentQueues.get(role) === current) {
+            assignmentQueues.delete(role);
+        }
+    }
+}
+
 function resolveLeadType({ isInstaGramLead, source }) {
     if (
         isInstaGramLead === true ||
@@ -1823,82 +1842,32 @@ function normalizeAgentPhone(phone) {
         .slice(-10);
 }
 
-async function pickNextAgentByBucket(
-    leadType,
-    availableAgents = null,
-) {
-    const bucket = leadType === "instagram" ? "instagram" : "other";
+async function pickNextAgentByRoundRobin(role, availableAgents) {
+    if (!availableAgents.length) return null;
 
-    const agents = availableAgents || await getAvailableAgents();
+    const rotation = await LeadRotation.findOne({ role }).lean();
 
-    if (!agents.length) {
-        console.log(`[RR-Assign] No available agents in ${bucket} bucket.`);
-        return null;
+    if (!rotation) {
+        throw new Error(`Rotation document not found for role: ${role}`);
     }
-    const { dateStr } = getTodayIST();
-    const startOfDay = new Date(`${dateStr}T00:00:00+05:30`);
-    const endOfDay = new Date(startOfDay.getTime() + 24 * 60 * 60 * 1000);
 
-    const bucketFilter =
-        bucket === "instagram"
-            ? {
-                leadType: "instagram",
-                agent_phone: { $exists: true, $ne: "" }
-            }
-            : {
-                leadType: { $ne: "instagram" },
-                agent_phone: { $exists: true, $ne: "" }
-            };
+    const index = rotation.counter % availableAgents.length;
 
-    const counts = await Lead.aggregate([
-        {
-            $match: {
-                ...bucketFilter,
-                createdAt: {
-                    $gte: startOfDay,
-                    $lt: endOfDay
-                }
-            }
-        },
-        {
-            $group: {
-                _id: "$agent_phone",
-                total: { $sum: 1 }
-            }
-        }
-    ]);
+    return availableAgents[index];
+}
 
-    const countMap = new Map();
+async function markRoundRobinSuccess(role) {
+    const rotation = await LeadRotation.findOneAndUpdate(
+        { role },
+        { $inc: { counter: 1 } },
+        { new: true }
+    );
 
-    counts.forEach(item => {
-        countMap.set(
-            normalizeAgentPhone(item._id),
-            item.total
-        );
-    });
+    if (!rotation) {
+        throw new Error(`Rotation document not found for role: ${role}`);
+    }
 
-    const sortedAgents = agents.map(agent => ({
-        ...agent,
-        leadCount: countMap.get(
-            normalizeAgentPhone(agent.number)
-        ) || 0
-    }));
-
-    sortedAgents.sort((a, b) => a.leadCount - b.leadCount);
-
-    const nextAgent = sortedAgents[0];
-
-    console.log(`[RR-Assign] TODAY'S LEAST LOADED AGENT: ${bucket}`, {
-        date: dateStr,
-        agentDistribution: sortedAgents.map(a => ({
-            name: a.name,
-            number: a.number,
-            todayLeads: a.leadCount
-        })),
-        selectedAgent: nextAgent.name
-    });
-
-    return nextAgent;
+    return rotation;
 }
 
 function toDoubleTickPhone(phone) {
@@ -1972,89 +1941,107 @@ router.post("/assign-lead-agent", async (req, res) => {
             phoneNumber: sanitizedPhone,
             leadType,
         };
+        const result = await runInRoleQueue(assignmentRole, async () => {
 
-        let assignment = null;
+            const availableAgents = await getAvailableAgents(assignmentRole);
 
-        const availableAgents = await getAvailableAgents(assignmentRole);
+            const nextAgent = await pickNextAgentByRoundRobin(
+                assignmentRole,
+                availableAgents
+            );
 
-        const nextAgent = await pickNextAgentByBucket(
-            leadType,
-            availableAgents
-        );
+            let assignment = null;
 
-        if (!nextAgent) {
-            assignment = {
-                assigned: false,
-                reason: "NO_AVAILABLE_AGENT_TODAY",
-            };
-        } else {
-            const dtCustomerPhone = toDoubleTickPhone(sanitizedPhone);
-            const dtAgentPhone = toDoubleTickPhone(nextAgent.number);
-
-            const payload = {
-                customerPhoneNumber: dtCustomerPhone,
-                assignedUserPhoneNumber: dtAgentPhone,
-                reassign: false,
-            };
-
-            if (process.env.DOUBLETICK_WABA_NUMBER) {
-                payload.wabaNumber = toDoubleTickPhone(
-                    process.env.DOUBLETICK_WABA_NUMBER
-                );
-            }
-
-            try {
-                const { data, status } = await axios.post(
-                    "https://public.doubletick.io/team-member/assign",
-                    payload,
-                    {
-                        headers: {
-                            accept: "application/json",
-                            "content-type": "application/json",
-                            Authorization: process.env.DOUBLETICK_API_KEY,
-                        },
-                        timeout: 10000,
-                    }
-                );
-
-                setFields.agentName = nextAgent.name;
-                setFields.agent_phone = dtAgentPhone;
-
-                assignment = {
-                    assigned: true,
-                    bucket: leadType === "instagram" ? "instagram" : "other",
-                    agentName: nextAgent.name,
-                    agent_phone: dtAgentPhone,
-                    doubleTickResponse: data,
-                };
-
-                console.log(`[RR-Assign][${reqId}] DoubleTick success`, {
-                    status,
-                    agentName: nextAgent.name,
-                    agent_phone: dtAgentPhone,
-                });
-
-            } catch (dtError) {
-                const errDetail =
-                    dtError.response?.data || dtError.message;
-
-                console.error(`[RR-Assign][${reqId}] DoubleTick failed`, {
-                    status: dtError.response?.status || null,
-                    error: errDetail,
-                });
-
+            if (!nextAgent) {
                 assignment = {
                     assigned: false,
-                    bucket: leadType === "instagram" ? "instagram" : "other",
-                    error: errDetail,
+                    reason: "NO_AVAILABLE_AGENT_TODAY",
                 };
-            }
-        }
+            } else {
+                const dtCustomerPhone = toDoubleTickPhone(sanitizedPhone);
+                const dtAgentPhone = toDoubleTickPhone(nextAgent.number);
 
-        const lead = await upsertLead(
-            { phoneNumber: sanitizedPhone },
-            { $set: setFields }
-        );
+                const payload = {
+                    customerPhoneNumber: dtCustomerPhone,
+                    assignedUserPhoneNumber: dtAgentPhone,
+                    reassign: false,
+                };
+
+                if (process.env.DOUBLETICK_WABA_NUMBER) {
+                    payload.wabaNumber = toDoubleTickPhone(
+                        process.env.DOUBLETICK_WABA_NUMBER
+                    );
+                }
+
+                let dtResult;
+
+                // Sirf DoubleTick API ka try-catch
+                try {
+                    dtResult = await axios.post(
+                        "https://public.doubletick.io/team-member/assign",
+                        payload,
+                        {
+                            headers: {
+                                accept: "application/json",
+                                "content-type": "application/json",
+                                Authorization: process.env.DOUBLETICK_API_KEY,
+                            },
+                            timeout: 10000,
+                        }
+                    );
+
+                } catch (dtError) {
+                    const errDetail =
+                        dtError.response?.data || dtError.message;
+
+                    console.error(`[RR-Assign][${reqId}] DoubleTick failed`, {
+                        status: dtError.response?.status || null,
+                        error: errDetail,
+                    });
+
+                    assignment = {
+                        assigned: false,
+                        role: assignmentRole,
+                        agentName: nextAgent.name,
+                        error: errDetail,
+                    };
+                }
+
+                // API success hone par hi counter increment
+                if (dtResult) {
+                    await markRoundRobinSuccess(assignmentRole);
+
+                    setFields.agentName = nextAgent.name;
+                    setFields.agent_phone = dtAgentPhone;
+                    setFields.assignedAt = new Date();
+
+                    assignment = {
+                        assigned: true,
+                        role: assignmentRole,
+                        agentName: nextAgent.name,
+                        agent_phone: dtAgentPhone,
+                        doubleTickResponse: dtResult.data,
+                        assignedAt: setFields.assignedAt,
+                    };
+
+                    console.log(`[RR-Assign][${reqId}] DoubleTick success`, {
+                        status: dtResult.status,
+                        agentName: nextAgent.name,
+                        agent_phone: dtAgentPhone,
+                    });
+                }
+            }
+
+            // Lead update bhi queue ke andar hoga
+            const lead = await upsertLead(
+                { phoneNumber: sanitizedPhone },
+                { $set: setFields }
+            );
+
+            return { assignment, lead };
+        });
+
+        const { assignment, lead } = result;
 
         console.log(`[RR-Assign][${reqId}] Completed in ${Date.now() - startTime}ms`, {
             leadId: lead?._id,
@@ -2610,5 +2597,7 @@ module.exports = {
     normalizeAgentPhone,
     toDoubleTickPhone,
     getAvailableAgents,
-    pickNextAgentByBucket,
+    pickNextAgentByRoundRobin,
+    markRoundRobinSuccess,
+    runInRoleQueue,
 };

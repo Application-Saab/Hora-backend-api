@@ -37,6 +37,7 @@ const leadSchema = new mongoose.Schema(
         order_summary_at: { type: Date, default: null },
         callback_requested_at: { type: Date, default: null },
         leadType: { type: String, default: "" },
+        assignedAt: { type: Date, default: null },
     },
     {
         timestamps: true,

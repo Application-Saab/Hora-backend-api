@@ -1945,4 +1945,64 @@ router.post("/track/zoom-in/:folderId", async (req, res) => {
   }
 });
 
+
+router.post("/save-zoom-tracking", async (req, res) => {
+  try {
+    const {
+      folderId,
+      userId,
+      timeAfterPopupOpen,
+    } = req.body;
+
+    if (!folderId || !userId || timeAfterPopupOpen == null) {
+      return res.status(400).json({
+        success: false,
+        message: "folderId, userId and timeAfterPopupOpen are required",
+      });
+    }
+
+    const time = Number(timeAfterPopupOpen);
+
+    if (!Number.isFinite(time) || time < 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid timeAfterPopupOpen",
+      });
+    }
+
+    const folder = await Folder.findByIdAndUpdate(
+      folderId,
+      {
+        $push: {
+          zoomTracking: {
+            userId,
+            timeAfterPopupOpen: time,
+          },
+        },
+      },
+      { new: true }
+    );
+
+    if (!folder) {
+      return res.status(404).json({
+        success: false,
+        message: "Folder not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Zoom tracking saved successfully",
+    });
+
+  } catch (error) {
+    console.error("Save zoom tracking error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error",
+    });
+  }
+});
+
 module.exports = router;

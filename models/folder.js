@@ -192,6 +192,18 @@ const FolderSchema = new mongoose.Schema(
         },
       },
     ],
+    zoomTracking: [
+      {
+        userId: {
+          type: String,
+          required: true,
+        },
+        timeAfterPopupOpen: {
+          type: Number,
+          required: true,
+        },
+      },
+    ],
   },
   { timestamps: true }
 );

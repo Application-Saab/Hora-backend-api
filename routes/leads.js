@@ -2124,18 +2124,58 @@ router.post('/upsert-source-date-funnel', async (req, res) => {
 
         const sanitizedPhone = sanitizePhone(customerPhone);
 
+        const user = await User.findOne({
+            phone: sanitizedPhone
+        }).lean();
+
+        const role =
+            user?.fromWonderland ||
+                user?.fromCapsule ||
+                user?.fromWonderlandInternational
+                ? "dtOwner"
+                : "eventPlanner";
+
+        const availableAgents = await getAvailableAgents(role);
+
+        if (!availableAgents.length) {
+            return res.status(400).json({
+                success: false,
+                message: `No available agents found for role: ${role}`
+            });
+        }
+
+        const selectedAgent = await pickNextAgentByRoundRobin(
+            role,
+            availableAgents
+        );
+
+        if (!selectedAgent) {
+            return res.status(400).json({
+                success: false,
+                message: "No agent available for assignment"
+            });
+        }
 
         const lead = await upsertLead(
             { phoneNumber: sanitizedPhone },
             {
                 $set: {
                     phoneNumber: sanitizedPhone,
-                    source: source,
+                    source,
                     date: customerCreatedDate,
-                    funnelStage: funnelStage
+                    funnelStage,
+                    leadType: resolveLeadType({
+                        isInstaGramLead: false,
+                        source
+                    }),
+                    agentName: selectedAgent.name,
+                    agent_phone: normalizeAgentPhone(selectedAgent.number),
+                    isInstaGramLead: false
                 }
             }
         );
+
+        await markRoundRobinSuccess(role);
 
         res.status(200).json({
             success: true,

@@ -15,6 +15,8 @@ const fs = require("fs");
 const fsp = require("fs/promises");
 const os = require("os");
 const path = require("path");
+const { Readable } = require("stream");
+const { pipeline } = require("stream/promises");
 const ffmpegStatic = require("ffmpeg-static");
 
 const EventInvite = require("../models/event-invite");
@@ -24,6 +26,9 @@ const { s3, S3_BUCKET } = require("../utils/awsConfigs");
 const FFMPEG = process.env.FFMPEG_PATH || ffmpegStatic || "ffmpeg";
 const TEMPLATE_VIDEO_DIR = path.join(__dirname, "../uploads/templates");
 const MAX_PARALLEL = 2;
+// frontend bhi isi URL se bg video leta hai
+const TEMPLATE_ASSET_URL =
+  process.env.TEMPLATE_ASSET_URL || "https://horaservices.com/api/template-assets/templates";
 
 const even = (n) => Math.max(2, Math.round(Number(n) / 2) * 2);
 
@@ -60,6 +65,24 @@ const runFfmpeg = (args) =>
       code === 0 ? resolve() : reject(new Error(`ffmpeg exit ${code}\n${log}`)),
     );
   });
+
+const getBgVideo = async (bgVideoName, dir) => {
+  const name = path.basename(bgVideoName);
+  const localPath = path.join(TEMPLATE_VIDEO_DIR, name);
+  if (fs.existsSync(localPath)) {
+    console.log(`[video] bg video local se: ${localPath}`);
+    return localPath;
+  }
+
+  const url = `${TEMPLATE_ASSET_URL}/${encodeURIComponent(name)}`;
+  const res = await fetch(url); // Node 18+
+  if (!res.ok || !res.body) throw new Error(`Bg video download fail (${res.status}): ${url}`);
+
+  const tempPath = path.join(dir, "bg.mp4");
+  await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tempPath));
+  console.log(`[video] bg video download hui: ${url}`);
+  return tempPath;
+};
 
 /* ---------- video text timing ---------- */
 // Frontend ek hi "overlay" file mein kai PNG jod kar bhejta hai. Unhe alag karo.
@@ -142,15 +165,14 @@ const startVideoCompose = ({ eventId, userId, templateId, jobId, overlayBuffer, 
     let uploadedKey = null;
 
     try {
-      // 1. Template ki bg video (server par local file)
+      // 1. Template ki bg video (local file ya S3 wala URL)
       const template = await TemplateMaster.findById(templateId)
         .select("configs.bgVideoName configs.cssCode")
         .lean();
       const bgVideoName = template?.configs?.bgVideoName;
       if (!bgVideoName) throw new Error("Template mein bgVideoName nahi hai");
 
-      const inputPath = path.join(TEMPLATE_VIDEO_DIR, path.basename(bgVideoName));
-      if (!fs.existsSync(inputPath)) throw new Error(`Bg video file nahi mili: ${inputPath}`);
+      const inputPath = await getBgVideo(bgVideoName, dir);
 
       // 2. Overlay + ffmpeg
       const outPath = path.join(dir, "out.mp4");

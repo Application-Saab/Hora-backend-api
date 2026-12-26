@@ -2124,18 +2124,58 @@ router.post('/upsert-source-date-funnel', async (req, res) => {
 
         const sanitizedPhone = sanitizePhone(customerPhone);
 
+        const user = await User.findOne({
+            phone: sanitizedPhone
+        }).lean();
+
+        const role =
+            user?.fromWonderland ||
+                user?.fromCapsule ||
+                user?.fromWonderlandInternational
+                ? "dtOwner"
+                : "eventPlanner";
+
+        const availableAgents = await getAvailableAgents(role);
+
+        if (!availableAgents.length) {
+            return res.status(400).json({
+                success: false,
+                message: `No available agents found for role: ${role}`
+            });
+        }
+
+        const selectedAgent = await pickNextAgentByRoundRobin(
+            role,
+            availableAgents
+        );
+
+        if (!selectedAgent) {
+            return res.status(400).json({
+                success: false,
+                message: "No agent available for assignment"
+            });
+        }
 
         const lead = await upsertLead(
             { phoneNumber: sanitizedPhone },
             {
                 $set: {
                     phoneNumber: sanitizedPhone,
-                    source: source,
+                    source,
                     date: customerCreatedDate,
-                    funnelStage: funnelStage
+                    funnelStage,
+                    leadType: resolveLeadType({
+                        isInstaGramLead: false,
+                        source
+                    }),
+                    agentName: selectedAgent.name,
+                    agent_phone: normalizeAgentPhone(selectedAgent.number),
+                    isInstaGramLead: false
                 }
             }
         );
+
+        await markRoundRobinSuccess(role);
 
         res.status(200).json({
             success: true,
@@ -2587,6 +2627,210 @@ router.get("/priority/leads", async (req, res) => {
         return res.status(500).json({
             message: "Failed to fetch leads.",
             error: error.message,
+        });
+    }
+});
+
+
+
+router.post('/assign-dt-leads-website-loggin-users', async (req, res) => {
+    try {
+        const {
+            customerPhone,
+            source,
+            customerCreatedDate
+        } = req.body;
+
+        if (!customerPhone) {
+            return res.status(400).json({
+                success: false,
+                message: "customerPhone is required"
+            });
+        }
+
+        const sanitizedPhone = sanitizePhone(customerPhone);
+
+        // Check customer in User collection
+        const user = await User.findOne({
+            phone: sanitizedPhone
+        }).lean();
+
+        console.log("========== USER ROLE DEBUG ==========");
+        console.log("Customer Phone:", sanitizedPhone);
+        console.log("User Found:", !!user);
+        console.log("User Data:", user);
+        console.log("fromWonderland:", user?.fromWonderland);
+        console.log("fromCapsule:", user?.fromCapsule);
+        console.log(
+            "fromWonderlandInternational:",
+            user?.fromWonderlandInternational
+        );
+        console.log("=====================================");
+
+        // Select role based on user flags
+        let role = "eventPlanner";
+
+        if (
+            user?.fromWonderland ||
+            user?.fromCapsule ||
+            user?.fromWonderlandInternational
+        ) {
+            role = "dtOwner";
+        }
+
+        // Get available agents
+        const availableAgents = await getAvailableAgents(role);
+
+        if (!availableAgents.length) {
+            return res.status(200).json({
+                success: false,
+                message: `No available agents for role: ${role}`
+            });
+        }
+
+        // Pick next agent
+        const selectedAgent = await pickNextAgentByRoundRobin(
+            role,
+            availableAgents
+        );
+
+        if (!selectedAgent) {
+            return res.status(200).json({
+                success: false,
+                message: "No agent selected"
+            });
+        }
+
+        // Create or update lead
+        const lead = await upsertLead(
+            { phoneNumber: sanitizedPhone },
+            {
+                $set: {
+                    phoneNumber: sanitizedPhone,
+                    source,
+                    date: customerCreatedDate,
+                    leadType:
+                        source === "Website login users"
+                            ? "websiteLoginUser"
+                            : "other",
+                    agentName: selectedAgent.name,
+                    agent_phone: normalizeAgentPhone(selectedAgent.number),
+                    isInstaGramLead: false
+                }
+            }
+        );
+
+        // Update rotation after successful assignment
+        await markRoundRobinSuccess(role);
+
+        return res.status(200).json({
+            success: true,
+            message: "Website login lead assigned successfully",
+            role,
+            assignedAgent: selectedAgent.name,
+            data: lead
+        });
+
+    } catch (error) {
+        console.error("Website login lead assignment error:", error);
+
+        return res.status(500).json({
+            success: false,
+            error: error.message
+        });
+    }
+});
+
+router.post('/assign-dt-leads-loggin-users', async (req, res) => {
+    try {
+        const {
+            customerPhone,
+            source,
+            customerCreatedDate
+        } = req.body;
+
+        if (!customerPhone) {
+            return res.status(400).json({
+                success: false,
+                message: "customerPhone is required"
+            });
+        }
+
+        const sanitizedPhone = sanitizePhone(customerPhone);
+
+        // Check customer in User collection
+        const user = await User.findOne({
+            phone: sanitizedPhone
+        }).lean();
+
+        // Select role based on user flags
+        let role = "eventPlanner";
+
+        if (
+            user?.fromWonderland ||
+            user?.fromCapsule ||
+            user?.fromWonderlandInternational
+        ) {
+            role = "dtOwner";
+        }
+
+        // Get available agents
+        const availableAgents = await getAvailableAgents(role);
+
+        if (!availableAgents.length) {
+            return res.status(200).json({
+                success: false,
+                message: `No available agents for role: ${role}`
+            });
+        }
+
+        // Pick next agent
+        const selectedAgent = await pickNextAgentByRoundRobin(
+            role,
+            availableAgents
+        );
+
+        if (!selectedAgent) {
+            return res.status(200).json({
+                success: false,
+                message: "No agent selected"
+            });
+        }
+
+        const lead = await upsertLead(
+            { phoneNumber: sanitizedPhone },
+            {
+                $set: {
+                    phoneNumber: sanitizedPhone,
+                    source,
+                    date: customerCreatedDate,
+                    leadType:
+                        source === "Website login users"
+                            ? "websiteLoginUser"
+                            : "other",
+                    agentName: selectedAgent.name,
+                    agent_phone: normalizeAgentPhone(selectedAgent.number),
+                    isInstaGramLead: false
+                }
+            }
+        );
+
+        await markRoundRobinSuccess(role);
+
+        return res.status(200).json({
+            success: true,
+            message: "Login lead assigned successfully",
+            role,
+            assignedAgent: selectedAgent.name,
+            data: lead
+        });
+
+    } catch (error) {
+        console.error("Login lead assignment error:", error);
+
+        return res.status(500).json({
+            success: false,
+            error: error.message
         });
     }
 });

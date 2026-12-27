@@ -177,7 +177,7 @@ async function runSupplierPerformance() {
           order_status: { $in: [3, 6] },
           $or: [
             { userReviewRatingArray: { $exists: true, $ne: [] } },
-            { reviewStatus: { $exists: true, $ne: null } }
+            { reviewStatus: { $in: ["positive", "negative"] } }
           ]
         })
         .sort({ createdAt: -1 }) // newest order

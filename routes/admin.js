@@ -347,9 +347,9 @@ router.post('/user_signup', async (req, res, next) => {
         } = req.body;
 
         // Check if user already exists
-        const existingUser = await UserModel.find({ phone, role });
+      const existingUser = await UserModel.findOne({ phone, role }).lean();
 
-        if (existingUser.length > 0) {
+        if (existingUser) {
             return res.json({
                 error: true,
                 status: 503,
@@ -383,6 +383,12 @@ router.post('/user_signup', async (req, res, next) => {
     });
 
     const savedUser = await newUser.save();
+
+      return res.status(201).json({
+        error: false,
+        message: "User created successfully",
+        dataToSave: savedUser
+      });
 
     } catch (error) {
       next(error);

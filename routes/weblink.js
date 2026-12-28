@@ -486,6 +486,9 @@ router.get("/capsule-tracking", async (req, res) => {
             folderStatus: { $ifNull: ["$folder.status", "pending"] },
             folderStatusReason: { $ifNull: ["$folder.statusReason", null] },
             zoomInCount: { $ifNull: ["$folder.zoomInCount", 0] },
+            // Guest QR: scans of the photographer QR for this event (total / distinct devices)
+            guestQrScans: { $ifNull: ["$folder.guestQrScanCount", 0] },
+            guestQrUniqueScans: { $ifNull: ["$folder.guestQrUniqueScans", 0] },
             mainFolderId: "$folder._id",
 
             counts: {

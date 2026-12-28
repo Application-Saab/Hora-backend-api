@@ -1018,6 +1018,8 @@ const venuePackageCategoryRoutes = require("./routes/venue-package-categories");
 const venuePackageItemRoutes = require("./routes/venue-package-items");
 const EventShareRoutes = require("./routes/event-share");
 const ShareCapsule = require("./routes/share-capsule")
+const GuestQrRoutes = require("./routes/guest-qr");
+const startGuestQrCron = require("./utils/guestQrCron");
 const SearchTrackingRoutes = require("./routes/search-tracking")
 const EventDateRoutes = require("./routes/event-dates");
 const AddonRoutes = require("./routes/addon");
@@ -1073,6 +1075,8 @@ app.use("/api/search-tracking", SearchTrackingRoutes);
 app.use("/api/event-dates", EventDateRoutes);
 app.use("/smartinvite/share", EventShareRoutes);
 app.use("/eventcapsule/share", ShareCapsule);
+app.use("/api/guest-qr", GuestQrRoutes);
+startGuestQrCron(cron); // settings come from .env, see utils/guestQrConfig.js
 app.use("/api/addon", AddonRoutes);
 app.use("/api/photography-theme", ThemeRoutes);
 app.use("/api/team", team);

@@ -174,6 +174,21 @@ const FolderSchema = new mongoose.Schema(
       },
     ],
 
+    // Guest QR: OTP-verified guests who get the capsule link when status is "done".
+    guestSubscribers: [
+      {
+        _id: false,
+        phone: { type: String, required: true },
+        userId: { type: String, default: "" },
+        verifiedAt: { type: Date, default: null },
+        subscribedAt: { type: Date, default: Date.now },
+        notifiedAt: { type: Date, default: null },
+      },
+    ],
+    // Guest QR scan counters (total and unique devices).
+    guestQrScanCount: { type: Number, default: 0 },
+    guestQrUniqueScans: { type: Number, default: 0 },
+
     rawVideoClips: [
       {
         fileUrl: {

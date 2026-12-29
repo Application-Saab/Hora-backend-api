@@ -39,6 +39,7 @@ const leadSchema = new mongoose.Schema(
         leadType: { type: String, default: "" },
         assignedAt: { type: Date, default: null },
         assignmentReason: { type: String, default: null},
+        assignedThroughApi: {type:String, default:""},
     },
     {
         timestamps: true,

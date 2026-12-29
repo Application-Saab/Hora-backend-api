@@ -1636,9 +1636,14 @@ async function assignLeadWithDoubleTick({
             .select("agentName agent_phone")
             .lean();
 
+        const {
+            assignedThroughApi,
+            ...otherLeadFields
+        } = leadFields;
+
         const setFields = {
             phoneNumber: customerPhone,
-            ...leadFields
+            ...otherLeadFields
         };
 
         // STEP 2: Agent already assigned hai
@@ -1745,6 +1750,7 @@ async function assignLeadWithDoubleTick({
             if (dtResult) {
 
                 await markRoundRobinSuccess(role);
+                setFields.assignedThroughApi = assignedThroughApi;
 
                 setFields.agentName = selectedAgent.name;
                 setFields.agent_phone = normalizeAgentPhone(
@@ -2192,6 +2198,7 @@ router.post("/assign-lead-agent", async (req, res) => {
                 if (dtResult) {
                     await markRoundRobinSuccess(assignmentRole);
 
+                    setFields.assignedThroughApi = "/assign-lead-agent";
                     setFields.agentName = nextAgent.name;
                     setFields.agent_phone = normalizeAgentPhone(nextAgent.number);
                     setFields.assignedAt = new Date();
@@ -2325,6 +2332,7 @@ router.post('/upsert-source-date-funnel', async (req, res) => {
                 source,
                 date: customerCreatedDate,
                 funnelStage,
+                assignedThroughApi: "/upsert-source-date-funnel",
                 leadType: resolveLeadType({
                     isInstaGramLead: false,
                     source
@@ -2841,6 +2849,7 @@ router.post('/assign-dt-leads-website-loggin-users', async (req, res) => {
             leadFields: {
                 source,
                 date: customerCreatedDate,
+                assignedThroughApi: "/assign-dt-leads-website-loggin-users",
                 leadType:
                     source === "Website login users"
                         ? "websiteLoginUser"
@@ -2906,6 +2915,7 @@ router.post('/assign-dt-leads-loggin-users', async (req, res) => {
             leadFields: {
                 source,
                 date: customerCreatedDate,
+                assignedThroughApi: "/assign-dt-leads-loggin-users",
                 leadType:
                     source === "Website login users"
                         ? "websiteLoginUser"

@@ -1622,6 +1622,159 @@ async function runInRoleQueue(role, task) {
     }
 }
 
+async function assignLeadWithDoubleTick({
+    customerPhone,
+    role,
+    leadFields
+}) {
+    return runInRoleQueue(role, async () => {
+
+        // STEP 1: Check existing lead
+        const existingLead = await Lead.findOne({
+            phoneNumber: customerPhone
+        })
+            .select("agentName agent_phone")
+            .lean();
+
+        const setFields = {
+            phoneNumber: customerPhone,
+            ...leadFields
+        };
+
+        // STEP 2: Agent already assigned hai
+        if (existingLead?.agent_phone || existingLead?.agentName) {
+
+            const lead = await Lead.findOneAndUpdate(
+                { phoneNumber: customerPhone },
+                {
+                    $set: {
+                        ...setFields,
+                        assignmentReason: "AGENT_ALREADY_ASSIGNED"
+                    }
+                },
+                { new: true }
+            );
+
+            return {
+                lead,
+                assignment: {
+                    assigned: true,
+                    role,
+                    reason: "AGENT_ALREADY_ASSIGNED",
+                    agentName: existingLead.agentName,
+                    agent_phone: existingLead.agent_phone
+                }
+            };
+        }
+
+        // STEP 3: Available agent find karo
+        let assignment = {
+            assigned: false,
+            role,
+            reason: "NO_AVAILABLE_AGENT_TODAY"
+        };
+
+        const availableAgents = await getAvailableAgents(role);
+
+        const selectedAgent = availableAgents.length
+            ? await pickNextAgentByRoundRobin(role, availableAgents)
+            : null;
+
+        // STEP 4: Agent available nahi hai
+        if (!selectedAgent) {
+
+            setFields.assignmentReason = "NO_AVAILABLE_AGENT_TODAY";
+
+        } else {
+
+            const payload = {
+                customerPhoneNumber: toDoubleTickPhone(customerPhone),
+                assignedUserPhoneNumber: toDoubleTickPhone(selectedAgent.number),
+                reassign: false
+            };
+
+            if (process.env.DOUBLETICK_WABA_NUMBER) {
+                payload.wabaNumber = toDoubleTickPhone(
+                    process.env.DOUBLETICK_WABA_NUMBER
+                );
+            }
+
+            let dtResult = null;
+
+            // STEP 5: DoubleTick API
+            try {
+                dtResult = await axios.post(
+                    "https://public.doubletick.io/team-member/assign",
+                    payload,
+                    {
+                        headers: {
+                            accept: "application/json",
+                            "content-type": "application/json",
+                            Authorization: process.env.DOUBLETICK_API_KEY
+                        },
+                        timeout: 10000
+                    }
+                );
+
+            } catch (dtError) {
+
+                const errorMessage =
+                    dtError.response?.data || dtError.message;
+
+                setFields.assignmentReason =
+                    typeof errorMessage === "string"
+                        ? errorMessage
+                        : JSON.stringify(errorMessage);
+
+                assignment = {
+                    assigned: false,
+                    role,
+                    reason: "DOUBLE_TICK_ASSIGNMENT_FAILED",
+                    assignmentReason: setFields.assignmentReason,
+                    agentName: selectedAgent.name,
+                    error: errorMessage
+                };
+
+                console.error(
+                    "DoubleTick assignment failed:",
+                    errorMessage
+                );
+            }
+
+            // STEP 6: DT success
+            if (dtResult) {
+
+                await markRoundRobinSuccess(role);
+
+                setFields.agentName = selectedAgent.name;
+                setFields.agent_phone = normalizeAgentPhone(
+                    selectedAgent.number
+                );
+                setFields.assignedAt = new Date();
+
+                setFields.assignmentReason = "AGENT_ASSIGNED";
+
+                assignment = {
+                    assigned: true,
+                    role,
+                    reason: "AGENT_ASSIGNED",
+                    agentName: selectedAgent.name,
+                    agent_phone: setFields.agent_phone,
+                    doubleTickResponse: dtResult.data
+                };
+            }
+        }
+
+        // STEP 7: Save lead
+        const lead = await upsertLead(
+            { phoneNumber: customerPhone },
+            { $set: setFields }
+        );
+
+        return { lead, assignment };
+    });
+}
+
 function resolveLeadType({ isInstaGramLead, source }) {
     if (
         isInstaGramLead === true ||
@@ -1927,21 +2080,41 @@ router.post("/assign-lead-agent", async (req, res) => {
                 fromWonderlandInternational: user?.fromWonderlandInternational
             }
         });
-
-        const existingLead = await Lead.findOne({
-            phoneNumber: sanitizedPhone
-        }).select("source").lean();
-
-        const leadType = resolveLeadType({
-            isInstaGramLead,
-            source: existingLead?.source
-        });
-
-        const setFields = {
-            phoneNumber: sanitizedPhone,
-            leadType,
-        };
         const result = await runInRoleQueue(assignmentRole, async () => {
+
+            const existingLead = await Lead.findOne({
+                phoneNumber: sanitizedPhone
+            }).select("source agentName agent_phone").lean();
+
+            const leadType = resolveLeadType({
+                isInstaGramLead,
+                source: existingLead?.source
+            });
+
+            const setFields = {
+                phoneNumber: sanitizedPhone,
+                leadType,
+            };
+
+            if (existingLead?.agent_phone || existingLead?.agentName) {
+                setFields.assignmentReason = "AGENT_ALREADY_ASSIGNED";
+
+                const lead = await upsertLead(
+                    { phoneNumber: sanitizedPhone },
+                    { $set: setFields }
+                );
+
+                return {
+                    lead,
+                    assignment: {
+                        assigned: true,
+                        role: assignmentRole,
+                        reason: "AGENT_ALREADY_ASSIGNED",
+                        agentName: existingLead.agentName,
+                        agent_phone: existingLead.agent_phone,
+                    },
+                };
+            }
 
             const availableAgents = await getAvailableAgents(assignmentRole);
 
@@ -1957,6 +2130,7 @@ router.post("/assign-lead-agent", async (req, res) => {
                     assigned: false,
                     reason: "NO_AVAILABLE_AGENT_TODAY",
                 };
+                setFields.assignmentReason = "NO_AVAILABLE_AGENT_TODAY";
             } else {
                 const dtCustomerPhone = toDoubleTickPhone(sanitizedPhone);
                 const dtAgentPhone = toDoubleTickPhone(nextAgent.number);
@@ -1994,6 +2168,11 @@ router.post("/assign-lead-agent", async (req, res) => {
                     const errDetail =
                         dtError.response?.data || dtError.message;
 
+                    setFields.assignmentReason =
+                        typeof errDetail === "string"
+                            ? errDetail
+                            : JSON.stringify(errDetail);
+
                     console.error(`[RR-Assign][${reqId}] DoubleTick failed`, {
                         status: dtError.response?.status || null,
                         error: errDetail,
@@ -2002,6 +2181,8 @@ router.post("/assign-lead-agent", async (req, res) => {
                     assignment = {
                         assigned: false,
                         role: assignmentRole,
+                        reason: "DOUBLE_TICK_ASSIGNMENT_FAILED",
+                        assignmentReason: setFields.assignmentReason,
                         agentName: nextAgent.name,
                         error: errDetail,
                     };
@@ -2014,6 +2195,7 @@ router.post("/assign-lead-agent", async (req, res) => {
                     setFields.agentName = nextAgent.name;
                     setFields.agent_phone = normalizeAgentPhone(nextAgent.number);
                     setFields.assignedAt = new Date();
+                    setFields.assignmentReason = "AGENT_ASSIGNED";
 
                     assignment = {
                         assigned: true,
@@ -2022,6 +2204,7 @@ router.post("/assign-lead-agent", async (req, res) => {
                         agent_phone: dtAgentPhone,
                         doubleTickResponse: dtResult.data,
                         assignedAt: setFields.assignedAt,
+                        assignmentReason: setFields.assignmentReason,
                     };
 
                     console.log(`[RR-Assign][${reqId}] DoubleTick success`, {
@@ -2135,52 +2318,26 @@ router.post('/upsert-source-date-funnel', async (req, res) => {
                 ? "dtOwner"
                 : "eventPlanner";
 
-        const availableAgents = await getAvailableAgents(role);
-
-        if (!availableAgents.length) {
-            return res.status(400).json({
-                success: false,
-                message: `No available agents found for role: ${role}`
-            });
-        }
-
-        const selectedAgent = await pickNextAgentByRoundRobin(
+        const result = await assignLeadWithDoubleTick({
+            customerPhone: sanitizedPhone,
             role,
-            availableAgents
-        );
-
-        if (!selectedAgent) {
-            return res.status(400).json({
-                success: false,
-                message: "No agent available for assignment"
-            });
-        }
-
-        const lead = await upsertLead(
-            { phoneNumber: sanitizedPhone },
-            {
-                $set: {
-                    phoneNumber: sanitizedPhone,
-                    source,
-                    date: customerCreatedDate,
-                    funnelStage,
-                    leadType: resolveLeadType({
-                        isInstaGramLead: false,
-                        source
-                    }),
-                    agentName: selectedAgent.name,
-                    agent_phone: normalizeAgentPhone(selectedAgent.number),
-                    isInstaGramLead: false
-                }
+            leadFields: {
+                source,
+                date: customerCreatedDate,
+                funnelStage,
+                leadType: resolveLeadType({
+                    isInstaGramLead: false,
+                    source
+                }),
+                isInstaGramLead: false
             }
-        );
+        });
 
-        await markRoundRobinSuccess(role);
-
-        res.status(200).json({
+        return res.status(200).json({
             success: true,
-            message: "Source, date and funnel stage processed successfully (Updated if existed, Created if new)",
-            data: lead
+            message: "Lead processed successfully",
+            data: result.lead,
+            assignment: result.assignment
         });
 
     } catch (error) {
@@ -2678,57 +2835,26 @@ router.post('/assign-dt-leads-website-loggin-users', async (req, res) => {
             role = "dtOwner";
         }
 
-        // Get available agents
-        const availableAgents = await getAvailableAgents(role);
-
-        if (!availableAgents.length) {
-            return res.status(200).json({
-                success: false,
-                message: `No available agents for role: ${role}`
-            });
-        }
-
-        // Pick next agent
-        const selectedAgent = await pickNextAgentByRoundRobin(
+        const result = await assignLeadWithDoubleTick({
+            customerPhone: sanitizedPhone,
             role,
-            availableAgents
-        );
-
-        if (!selectedAgent) {
-            return res.status(200).json({
-                success: false,
-                message: "No agent selected"
-            });
-        }
-
-        // Create or update lead
-        const lead = await upsertLead(
-            { phoneNumber: sanitizedPhone },
-            {
-                $set: {
-                    phoneNumber: sanitizedPhone,
-                    source,
-                    date: customerCreatedDate,
-                    leadType:
-                        source === "Website login users"
-                            ? "websiteLoginUser"
-                            : "other",
-                    agentName: selectedAgent.name,
-                    agent_phone: normalizeAgentPhone(selectedAgent.number),
-                    isInstaGramLead: false
-                }
+            leadFields: {
+                source,
+                date: customerCreatedDate,
+                leadType:
+                    source === "Website login users"
+                        ? "websiteLoginUser"
+                        : "other",
+                isInstaGramLead: false
             }
-        );
-
-        // Update rotation after successful assignment
-        await markRoundRobinSuccess(role);
+        });
 
         return res.status(200).json({
             success: true,
-            message: "Website login lead assigned successfully",
+            message: "Website login lead processed successfully",
             role,
-            assignedAgent: selectedAgent.name,
-            data: lead
+            assignment: result.assignment,
+            data: result.lead
         });
 
     } catch (error) {
@@ -2774,55 +2900,26 @@ router.post('/assign-dt-leads-loggin-users', async (req, res) => {
             role = "dtOwner";
         }
 
-        // Get available agents
-        const availableAgents = await getAvailableAgents(role);
-
-        if (!availableAgents.length) {
-            return res.status(200).json({
-                success: false,
-                message: `No available agents for role: ${role}`
-            });
-        }
-
-        // Pick next agent
-        const selectedAgent = await pickNextAgentByRoundRobin(
+        const result = await assignLeadWithDoubleTick({
+            customerPhone: sanitizedPhone,
             role,
-            availableAgents
-        );
-
-        if (!selectedAgent) {
-            return res.status(200).json({
-                success: false,
-                message: "No agent selected"
-            });
-        }
-
-        const lead = await upsertLead(
-            { phoneNumber: sanitizedPhone },
-            {
-                $set: {
-                    phoneNumber: sanitizedPhone,
-                    source,
-                    date: customerCreatedDate,
-                    leadType:
-                        source === "Website login users"
-                            ? "websiteLoginUser"
-                            : "other",
-                    agentName: selectedAgent.name,
-                    agent_phone: normalizeAgentPhone(selectedAgent.number),
-                    isInstaGramLead: false
-                }
+            leadFields: {
+                source,
+                date: customerCreatedDate,
+                leadType:
+                    source === "Website login users"
+                        ? "websiteLoginUser"
+                        : "other",
+                isInstaGramLead: false
             }
-        );
-
-        await markRoundRobinSuccess(role);
+        });
 
         return res.status(200).json({
             success: true,
-            message: "Login lead assigned successfully",
+            message: "Login lead processed successfully",
             role,
-            assignedAgent: selectedAgent.name,
-            data: lead
+            assignment: result.assignment,
+            data: result.lead
         });
 
     } catch (error) {

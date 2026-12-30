@@ -95,9 +95,25 @@ const scheduleLeadAssignAfterResponse = (res, {
 
   res.once("finish", () => {
     setImmediate(() => {
+
+      const role =
+        fromCapsule === true ||
+          fromWonderland === true ||
+          fromWonderlandInternational === true
+          ? "dtOwner"
+          : "eventPlanner";
+
+      console.log("[OTP-LeadAssign] Selected role:", {
+        phone,
+        fromCapsule,
+        fromWonderland,
+        fromWonderlandInternational,
+        role,
+      });
+
       createOrAssignLeadOnly({
         customerPhone: phone,
-        role: "dtOwner",
+        role,
         fromCapsule,
         fromWonderland,
         fromWonderlandInternational,

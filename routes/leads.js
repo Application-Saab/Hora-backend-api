@@ -47,18 +47,57 @@ const getAgentPhone = async (agentName) => {
 };
 
 
+
 async function upsertLead(filter, update) {
-    const options = { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true };
+    const options = {
+        new: true,
+        upsert: true,
+        runValidators: true,
+        setDefaultsOnInsert: true,
+    };
+
     try {
-        return await Lead.findOneAndUpdate(filter, update, options);
+        console.log("[Lead-Upsert] Filter:", filter);
+        console.log("[Lead-Upsert] Source being saved:", update?.$set?.source);
+        console.log("[Lead-Upsert] Update payload:", update);
+
+        const lead = await Lead.findOneAndUpdate(
+            filter,
+            update,
+            options
+        );
+
+        console.log("[Lead-Upsert] Saved DB document:", {
+            id: lead?._id,
+            phoneNumber: lead?.phoneNumber,
+            source: lead?.source,
+            agentName: lead?.agentName,
+        });
+
+        return lead;
+
     } catch (err) {
+        console.error("[Lead-Upsert] Error:", err);
+
         if (err.code === 11000) {
-            // doosri request ne abhi insert kiya, ab sirf update karo
-            return await Lead.findOneAndUpdate(filter, update, { ...options, upsert: false });
+            const lead = await Lead.findOneAndUpdate(
+                filter,
+                update,
+                { ...options, upsert: false }
+            );
+
+            console.log("[Lead-Upsert] Duplicate retry result:", {
+                id: lead?._id,
+                source: lead?.source,
+            });
+
+            return lead;
         }
+
         throw err;
     }
 }
+
 
 async function syncLeadsFromSheet() {
     try {
@@ -2036,7 +2075,7 @@ function toDoubleTickPhone(phone) {
 }
 
 
-async function createOrAssignLeadOnly({ customerPhone, role = "dtOwner" }) {
+async function createOrAssignLeadOnly({ customerPhone, role = "dtOwner", fromCapsule = false, fromWonderland = false, fromWonderlandInternational = false, }) {
     const log = (...args) => console.log(
         `[Lead-Assign][${customerPhone}][${new Date().toISOString()}]`,
         ...args
@@ -2058,10 +2097,71 @@ async function createOrAssignLeadOnly({ customerPhone, role = "dtOwner" }) {
             log("STEP 3: Entered role queue");
 
             const existingLead = await Lead.findOne({ phoneNumber })
-                .select("agentName agent_phone")
+                .select("agentName agent_phone source")
                 .lean();
 
             log("STEP 4: Existing lead check", existingLead);
+
+            const setFields = { phoneNumber };
+
+            if (!existingLead?.source) {
+                let newSource = null;
+
+                if (
+                    fromWonderland === true ||
+                    fromWonderlandInternational === true
+                ) {
+                    newSource = "Smart invitation login users";
+
+                } else if (fromCapsule === true) {
+                    newSource = "Event capsule login users";
+
+                } else {
+                    const existingUser = await UserModel.findOne({
+                        phone: customerPhone,
+                    }).select("_id").lean();
+
+                    if (existingUser) {
+                        newSource = "Website login users";
+                    }
+                }
+
+                if (newSource) {
+                    setFields.source = newSource;
+
+                    log("Updating missing Lead source", newSource);
+
+                    if (existingLead) {
+                        const sourceUpdateResult = await Lead.updateOne(
+                            {
+                                phoneNumber,
+                                $or: [
+                                    { source: { $exists: false } },
+                                    { source: null },
+                                    { source: "" },
+                                ],
+                            },
+                            {
+                                $set: { source: newSource },
+                            }
+                        );
+
+                        log("Source update result", {
+                            matchedCount: sourceUpdateResult.matchedCount,
+                            modifiedCount: sourceUpdateResult.modifiedCount,
+                            newSource,
+                        });
+
+                        const updatedLead = await Lead.findOne({ phoneNumber })
+                            .select("phoneNumber source")
+                            .lean();
+
+                        log("Source after DB update", updatedLead);
+                    }
+                }
+            } else {
+                log("Existing source preserved", existingLead.source);
+            }
 
             if (existingLead?.agent_phone || existingLead?.agentName) {
                 log("STOP: Agent already assigned", existingLead);
@@ -2088,10 +2188,6 @@ async function createOrAssignLeadOnly({ customerPhone, role = "dtOwner" }) {
             const selectedAgent = availableAgents.length
                 ? await pickNextAgentByRoundRobin(role, availableAgents)
                 : null;
-
-            log("STEP 7: Selected agent", selectedAgent);
-
-            const setFields = { phoneNumber };
 
             if (!selectedAgent) {
                 log("STEP 8: No available agent");
@@ -2368,6 +2464,7 @@ router.post("/webhook/doubletick-new-lead", async (req, res) => {
                         .select("source agentName agent_phone")
                         .lean();
 
+
                     const leadType = resolveLeadType({
                         isInstaGramLead,
                         source: existingLead?.source,
@@ -2377,6 +2474,27 @@ router.post("/webhook/doubletick-new-lead", async (req, res) => {
                         phoneNumber: sanitizedPhone,
                         leadType,
                     };
+
+                    // SOURCE LOGIC
+                    if (existingLead?.source?.trim()) {
+                        setFields.source = existingLead.source;
+
+                    } else if (
+                        user?.fromWonderland === true ||
+                        user?.fromWonderlandInternational === true
+                    ) {
+                        setFields.source = "Smart invitation login users";
+
+                    } else if (user?.fromCapsule === true) {
+                        setFields.source = "Event capsule login users";
+
+                    } else if (user) {
+                        setFields.source = "Website login users";
+
+                    } else {
+                        console.log(`[DT-Webhook][${reqId}] User not found; source not available yet`);
+                    }
+
 
                     if (existingLead?.agent_phone || existingLead?.agentName) {
                         setFields.assignmentReason = "AGENT_ALREADY_ASSIGNED";

@@ -86,38 +86,26 @@ router.post("/otp_generate_backup", async (req, res, next) => {
   }
 });
 
-const shouldTriggerDtOwnerLead = ({
-  fromCapsule,
-  fromWonderland,
-  fromWonderlandInternational,
-}) =>
-  fromCapsule === true ||
-  fromWonderland === true ||
-  fromWonderlandInternational === true;
-
 const scheduleLeadAssignAfterResponse = (res, {
   phone,
   fromCapsule,
   fromWonderland,
   fromWonderlandInternational,
 }) => {
-  if (
-    !shouldTriggerDtOwnerLead({
-      fromCapsule,
-      fromWonderland,
-      fromWonderlandInternational,
-    })
-  ) {
-    return;
-  }
 
   res.once("finish", () => {
     setImmediate(() => {
       createOrAssignLeadOnly({
         customerPhone: phone,
         role: "dtOwner",
+        fromCapsule,
+        fromWonderland,
+        fromWonderlandInternational,
       }).catch((err) => {
-        console.error("[OTP-LeadAssign] Failed:", err?.message || err);
+        console.error(
+          "[OTP-LeadAssign] Failed:",
+          err?.message || err
+        );
       });
     });
   });

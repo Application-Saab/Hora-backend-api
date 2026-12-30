@@ -2035,6 +2035,665 @@ function toDoubleTickPhone(phone) {
     return digits.length === 10 ? `91${digits}` : digits;
 }
 
+
+async function createOrAssignLeadOnly({ customerPhone, role = "dtOwner" }) {
+    const log = (...args) => console.log(
+        `[Lead-Assign][${customerPhone}][${new Date().toISOString()}]`,
+        ...args
+    );
+
+    try {
+        log("STEP 1: Function started", { customerPhone, role });
+
+        const phoneNumber = sanitizePhone(customerPhone);
+
+        log("STEP 2: Normalized phone", phoneNumber);
+
+        if (!phoneNumber) {
+            log("STOP: Invalid phone number");
+            return { skipped: true, reason: "INVALID_PHONE" };
+        }
+
+        return await runInRoleQueue(role, async () => {
+            log("STEP 3: Entered role queue");
+
+            const existingLead = await Lead.findOne({ phoneNumber })
+                .select("agentName agent_phone")
+                .lean();
+
+            log("STEP 4: Existing lead check", existingLead);
+
+            if (existingLead?.agent_phone || existingLead?.agentName) {
+                log("STOP: Agent already assigned", existingLead);
+
+                return {
+                    skipped: true,
+                    reason: "AGENT_ALREADY_ASSIGNED",
+                    lead: existingLead,
+                };
+            }
+
+            log("STEP 5: Checking available agents");
+
+            const availableAgents = await getAvailableAgents(role);
+
+            log("STEP 6: Available agents", {
+                count: availableAgents.length,
+                agents: availableAgents.map(a => ({
+                    name: a.name,
+                    number: a.number,
+                })),
+            });
+
+            const selectedAgent = availableAgents.length
+                ? await pickNextAgentByRoundRobin(role, availableAgents)
+                : null;
+
+            log("STEP 7: Selected agent", selectedAgent);
+
+            const setFields = { phoneNumber };
+
+            if (!selectedAgent) {
+                log("STEP 8: No available agent");
+
+                if (!existingLead) {
+                    log("Creating lead without agent");
+
+                    const lead = await Lead.create(setFields);
+
+                    log("Lead created without agent", lead._id);
+                } else {
+                    log("Lead already exists; not creating duplicate");
+                }
+
+                return {
+                    assigned: false,
+                    reason: "NO_AVAILABLE_AGENT_TODAY",
+                };
+            }
+
+            const payload = {
+                customerPhoneNumber: toDoubleTickPhone(phoneNumber),
+                assignedUserPhoneNumber: toDoubleTickPhone(selectedAgent.number),
+                reassign: false,
+            };
+
+            if (process.env.DOUBLETICK_WABA_NUMBER) {
+                payload.wabaNumber = toDoubleTickPhone(
+                    process.env.DOUBLETICK_WABA_NUMBER
+                );
+            }
+
+            log("STEP 8: Calling DoubleTick", {
+                customerPhoneNumber: payload.customerPhoneNumber,
+                assignedUserPhoneNumber: payload.assignedUserPhoneNumber,
+                reassign: payload.reassign,
+            });
+
+            let dtResult = null;
+
+            const callDoubleTick = async (reassign) => {
+                const requestPayload = {
+                    ...payload,
+                    reassign,
+                };
+
+                log("Calling DoubleTick", requestPayload);
+
+                const response = await axios.post(
+                    "https://public.doubletick.io/team-member/assign",
+                    requestPayload,
+                    {
+                        headers: {
+                            accept: "application/json",
+                            "content-type": "application/json",
+                            Authorization: process.env.DOUBLETICK_API_KEY,
+                        },
+                        timeout: 10000,
+                    }
+                );
+
+                log("DoubleTick response", response.data);
+
+                return response.data;
+            };
+
+            // Check only Team existence and isActive
+            const verifyDtAgent = async (data) => {
+                const responsePhone = normalizeAgentPhone(data?.phone);
+
+                if (!responsePhone) {
+                    log("Invalid phone received from DoubleTick", data);
+                    return null;
+                }
+
+                // Fetch Team records without pause/weekOff/availability filters
+                const teamMembers = await Team.find({})
+                    .select("name number isActive")
+                    .lean();
+
+                const teamAgent = teamMembers.find(
+                    agent =>
+                        normalizeAgentPhone(agent.number) === responsePhone
+                );
+
+                if (!teamAgent) {
+                    log("DT agent does not exist in Team", {
+                        responsePhone,
+                    });
+                    return null;
+                }
+
+                if (teamAgent.isActive !== true) {
+                    log("DT agent exists but is inactive", {
+                        name: teamAgent.name,
+                        phone: responsePhone,
+                        isActive: teamAgent.isActive,
+                    });
+                    return null;
+                }
+
+                log("DT agent verified: exists and active", {
+                    name: teamAgent.name,
+                    phone: responsePhone,
+                });
+
+                return {
+                    name: data.name || teamAgent.name,
+                    phone: responsePhone,
+                };
+            };
+
+            // First call: reassign false
+            try {
+                dtResult = await callDoubleTick(false);
+            } catch (dtError) {
+                log("DoubleTick first call failed", {
+                    status: dtError.response?.status,
+                    response: dtError.response?.data,
+                    message: dtError.message,
+                });
+
+                if (!existingLead) {
+                    await Lead.create(setFields);
+                }
+
+                return {
+                    assigned: false,
+                    reason: "DOUBLE_TICK_ASSIGNMENT_FAILED",
+                };
+            }
+
+            // Verify first response
+            let verifiedAgent = await verifyDtAgent(dtResult);
+
+            // If not in Team or inactive, force reassign
+            if (!verifiedAgent) {
+                log("Invalid/inactive DT agent. Force reassignment started.");
+
+                try {
+                    dtResult = await callDoubleTick(true);
+                    verifiedAgent = await verifyDtAgent(dtResult);
+
+                } catch (dtError) {
+                    log("DoubleTick force reassignment failed", {
+                        status: dtError.response?.status,
+                        response: dtError.response?.data,
+                        message: dtError.message,
+                    });
+                }
+            }
+
+            // Still no valid agent
+            if (!verifiedAgent) {
+                log("No valid active Team agent after force reassignment");
+
+                if (!existingLead) {
+                    await Lead.create(setFields);
+                }
+
+                return {
+                    assigned: false,
+                    reason: "NO_VALID_ACTIVE_TEAM_AGENT",
+                    dtResponse: dtResult,
+                };
+            }
+
+            // Save actual DoubleTick response agent
+            setFields.agentName = verifiedAgent.name;
+            setFields.agent_phone = verifiedAgent.phone;
+
+            log("Saving verified DT agent in DB", setFields);
+
+            const lead = existingLead
+                ? await Lead.findOneAndUpdate(
+                    { phoneNumber },
+                    { $set: setFields },
+                    { new: true }
+                )
+                : await Lead.create(setFields);
+
+            await markRoundRobinSuccess(role);
+
+            log("Lead saved successfully", {
+                leadId: lead?._id,
+                phoneNumber: lead?.phoneNumber,
+                agentName: lead?.agentName,
+                agent_phone: lead?.agent_phone,
+            });
+
+            return {
+                assigned: true,
+                role,
+                agentName: verifiedAgent.name,
+                agent_phone: verifiedAgent.phone,
+                dtResponse: dtResult,
+                lead,
+            };
+        });
+
+    } catch (error) {
+        log("FINAL ERROR: Lead assignment process failed", {
+            message: error.message,
+            stack: error.stack,
+            response: error.response?.data,
+        });
+
+        throw error;
+    }
+}
+
+
+router.post("/webhook/doubletick-new-lead", async (req, res) => {
+    const reqId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const startTime = Date.now();
+
+    const {
+        customerPhone,
+        from,
+        isCTWA = false,
+        referral,
+    } = req.body || {};
+
+    const rawPhone = customerPhone || from;
+
+    if (!rawPhone) {
+        return res.status(400).json({
+            success: false,
+            message: "customerPhone or from is required",
+        });
+    }
+
+    // 1. Pehle hi turant response bhej do (no waiting for DB / DoubleTick)
+    res.status(200).json({
+        success: true,
+        reqId,
+        message: "Webhook received, processing in background",
+    });
+
+    // 2. Baaki poora kaam background queue mein
+    setImmediate(() => {
+        (async () => {
+            try {
+                console.log(`[DT-Webhook][${reqId}] Background start`, {
+                    customerPhone: rawPhone,
+                    isCTWA,
+                    sourceUrl: referral?.source_url || null,
+                });
+
+                const sourceUrl = String(referral?.source_url || "").toLowerCase();
+                const isInstaGramLead =
+                    isCTWA === true && sourceUrl.includes("instagram.com");
+
+                const sanitizedPhone = sanitizePhone(rawPhone);
+
+                const user = await User.findOne({
+                    phone: sanitizedPhone,
+                })
+                    .select("fromWonderland fromCapsule fromWonderlandInternational")
+                    .lean();
+
+                const isDtOwnerLead = [
+                    user?.fromWonderland,
+                    user?.fromCapsule,
+                    user?.fromWonderlandInternational,
+                ].some((value) => value === true);
+
+                const assignmentRole = isDtOwnerLead ? "dtOwner" : "eventPlanner";
+
+                const result = await runInRoleQueue(assignmentRole, async () => {
+                    const existingLead = await Lead.findOne({
+                        phoneNumber: sanitizedPhone,
+                    })
+                        .select("source agentName agent_phone")
+                        .lean();
+
+                    const leadType = resolveLeadType({
+                        isInstaGramLead,
+                        source: existingLead?.source,
+                    });
+
+                    const setFields = {
+                        phoneNumber: sanitizedPhone,
+                        leadType,
+                    };
+
+                    if (existingLead?.agent_phone || existingLead?.agentName) {
+                        setFields.assignmentReason = "AGENT_ALREADY_ASSIGNED";
+
+                        const lead = await upsertLead(
+                            { phoneNumber: sanitizedPhone },
+                            { $set: setFields }
+                        );
+
+                        return {
+                            lead,
+                            assignment: {
+                                assigned: true,
+                                role: assignmentRole,
+                                reason: "AGENT_ALREADY_ASSIGNED",
+                                agentName: existingLead.agentName,
+                                agent_phone: existingLead.agent_phone,
+                            },
+                        };
+                    }
+
+                    const availableAgents = await getAvailableAgents(assignmentRole);
+
+                    const nextAgent = await pickNextAgentByRoundRobin(
+                        assignmentRole,
+                        availableAgents
+                    );
+
+                    let assignment = null;
+
+                    if (!nextAgent) {
+                        assignment = {
+                            assigned: false,
+                            reason: "NO_AVAILABLE_AGENT_TODAY",
+                        };
+                        setFields.assignmentReason = "NO_AVAILABLE_AGENT_TODAY";
+                    } else {
+                        const dtCustomerPhone = toDoubleTickPhone(sanitizedPhone);
+                        const dtAgentPhone = toDoubleTickPhone(nextAgent.number);
+
+                        const payload = {
+                            customerPhoneNumber: dtCustomerPhone,
+                            assignedUserPhoneNumber: dtAgentPhone,
+                            reassign: false,
+                        };
+
+                        if (process.env.DOUBLETICK_WABA_NUMBER) {
+                            payload.wabaNumber = toDoubleTickPhone(
+                                process.env.DOUBLETICK_WABA_NUMBER
+                            );
+                        }
+
+                        let dtResult;
+
+                        try {
+                            dtResult = await axios.post(
+                                "https://public.doubletick.io/team-member/assign",
+                                payload,
+                                {
+                                    headers: {
+                                        accept: "application/json",
+                                        "content-type": "application/json",
+                                        Authorization: process.env.DOUBLETICK_API_KEY,
+                                    },
+                                    timeout: 10000,
+                                }
+                            );
+                        } catch (dtError) {
+                            const errDetail = dtError.response?.data || dtError.message;
+
+                            setFields.assignmentReason =
+                                typeof errDetail === "string"
+                                    ? errDetail
+                                    : JSON.stringify(errDetail);
+
+                            console.error(`[DT-Webhook][${reqId}] DoubleTick failed`, {
+                                status: dtError.response?.status || null,
+                                error: errDetail,
+                            });
+
+                            assignment = {
+                                assigned: false,
+                                role: assignmentRole,
+                                reason: "DOUBLE_TICK_ASSIGNMENT_FAILED",
+                                assignmentReason: setFields.assignmentReason,
+                                agentName: nextAgent.name,
+                                error: errDetail,
+                            };
+                        }
+
+                        // if (dtResult) {
+
+                        //     console.log("DOUBLE TICK RESPONSE:", dtResult.data);
+
+                        //     const dtAgentName = dtResult.data?.name;
+                        //     const dtAgentPhone = normalizeAgentPhone(dtResult.data?.phone);
+
+                        //     if (!dtAgentName || !dtAgentPhone) {
+                        //         throw new Error("DoubleTick response does not contain valid agent details");
+                        //     }
+
+                        //     const dtAgent = availableAgents.find(
+                        //         (agent) =>
+                        //             normalizeAgentPhone(agent.number) === dtAgentPhone
+                        //     );
+
+                        //     const isDtAgentActive = Boolean(dtAgent);
+
+                        //     if (isDtAgentActive) {
+                        //         await markRoundRobinSuccess(assignmentRole);
+
+                        //         setFields.assignedThroughApi = "/webhook/doubletick-new-lead";
+                        //         setFields.agentName = dtAgentName;
+                        //         setFields.agent_phone = dtAgentPhone;
+                        //         setFields.assignedAt = new Date();
+                        //         setFields.assignmentReason = "AGENT_ALREADY_ASSIGNED";
+                        //     }
+
+                        //     assignment = {
+                        //         assigned: true,
+                        //         role: assignmentRole,
+                        //         // agentName: nextAgent.name,
+                        //         // agent_phone: dtAgentPhone,
+                        //         agentName: dtResult.data.name,
+                        //         agent_phone: normalizeAgentPhone(dtResult.data.phone),
+                        //         doubleTickResponse: dtResult.data,
+                        //         assignedAt: setFields.assignedAt,
+                        //         assignmentReason: setFields.assignmentReason,
+                        //     };
+                        // }
+
+                        if (dtResult) {
+                            console.log("DOUBLE TICK RESPONSE:", dtResult.data);
+
+                            const getAvailableDtAgent = (data) => {
+                                const phone = normalizeAgentPhone(data?.phone);
+
+                                if (!phone) return null;
+
+                                const teamAgent = availableAgents.find(
+                                    (agent) => normalizeAgentPhone(agent.number) === phone
+                                );
+
+                                if (!teamAgent) return null;
+
+                                return {
+                                    name: data?.name || teamAgent.name,
+                                    phone,
+                                };
+                            };
+
+                            const saveConfirmedAgent = async (agent, reason) => {
+                                setFields.assignedThroughApi = "/webhook/doubletick-new-lead";
+                                setFields.agentName = agent.name;
+                                setFields.agent_phone = agent.phone;
+                                setFields.assignedAt = new Date();
+                                setFields.assignmentReason = reason;
+
+                                // Counter tabhi increment hoga jab selected nextAgent confirm ho.
+                                if (agent.phone === normalizeAgentPhone(nextAgent.number)) {
+                                    await markRoundRobinSuccess(assignmentRole);
+                                }
+
+                                assignment = {
+                                    assigned: true,
+                                    role: assignmentRole,
+                                    reason,
+                                    agentName: agent.name,
+                                    agent_phone: agent.phone,
+                                    assignedAt: setFields.assignedAt,
+                                    doubleTickResponse: dtResult.data,
+                                };
+                            };
+
+                            // STEP 1: DoubleTick se mila agent available hai ya nahi?
+                            const currentDtAgent = getAvailableDtAgent(dtResult.data);
+
+                            if (currentDtAgent) {
+                                // Agent available hai, isi ko save karenge.
+                                const isSelectedAgent =
+                                    currentDtAgent.phone === normalizeAgentPhone(nextAgent.number);
+
+                                await saveConfirmedAgent(
+                                    currentDtAgent,
+                                    isSelectedAgent
+                                        ? "NEW_AGENT_ASSIGNED"
+                                        : "AGENT_ALREADY_ASSIGNED"
+                                );
+
+                            } else {
+                                // STEP 2: Agent Team mein nahi hai ya available nahi hai.
+                                // Isliye force reassignment karenge.
+                                console.log(
+                                    `[DT-Webhook][${reqId}] Existing DT agent unavailable. Reassigning...`
+                                );
+
+                                try {
+                                    const reassignPayload = {
+                                        ...payload,
+                                        reassign: true,
+                                    };
+
+                                    const reassignResult = await axios.post(
+                                        "https://public.doubletick.io/team-member/assign",
+                                        reassignPayload,
+                                        {
+                                            headers: {
+                                                accept: "application/json",
+                                                "content-type": "application/json",
+                                                Authorization: process.env.DOUBLETICK_API_KEY,
+                                            },
+                                            timeout: 10000,
+                                        }
+                                    );
+
+                                    console.log(
+                                        "DOUBLE TICK REASSIGN RESPONSE:",
+                                        reassignResult.data
+                                    );
+
+                                    const reassignedAgent = getAvailableDtAgent(
+                                        reassignResult.data
+                                    );
+
+                                    if (reassignedAgent) {
+                                        // Sirf confirmed aur available agent save hoga.
+                                        const isSelectedAgent =
+                                            reassignedAgent.phone ===
+                                            normalizeAgentPhone(nextAgent.number);
+
+                                        setFields.assignedThroughApi =
+                                            "/webhook/doubletick-new-lead";
+                                        setFields.agentName = reassignedAgent.name;
+                                        setFields.agent_phone = reassignedAgent.phone;
+                                        setFields.assignedAt = new Date();
+                                        setFields.assignmentReason = "AGENT_REASSIGNED";
+
+                                        if (isSelectedAgent) {
+                                            await markRoundRobinSuccess(assignmentRole);
+                                        }
+
+                                        assignment = {
+                                            assigned: true,
+                                            role: assignmentRole,
+                                            reason: "AGENT_REASSIGNED",
+                                            agentName: reassignedAgent.name,
+                                            agent_phone: reassignedAgent.phone,
+                                            assignedAt: setFields.assignedAt,
+                                            doubleTickResponse: reassignResult.data,
+                                        };
+
+                                    } else {
+                                        // Reassign ke baad bhi valid available agent nahi mila.
+                                        setFields.assignmentReason =
+                                            "REASSIGNED_AGENT_NOT_AVAILABLE";
+
+                                        assignment = {
+                                            assigned: false,
+                                            role: assignmentRole,
+                                            reason: "REASSIGNED_AGENT_NOT_AVAILABLE",
+                                            doubleTickResponse: reassignResult.data,
+                                        };
+                                    }
+
+                                } catch (reassignError) {
+                                    const errDetail =
+                                        reassignError.response?.data || reassignError.message;
+
+                                    setFields.assignmentReason =
+                                        typeof errDetail === "string"
+                                            ? errDetail
+                                            : JSON.stringify(errDetail);
+
+                                    console.error(
+                                        `[DT-Webhook][${reqId}] DoubleTick reassignment failed`,
+                                        {
+                                            status: reassignError.response?.status || null,
+                                            error: errDetail,
+                                        }
+                                    );
+
+                                    assignment = {
+                                        assigned: false,
+                                        role: assignmentRole,
+                                        reason: "DOUBLE_TICK_REASSIGNMENT_FAILED",
+                                        error: errDetail,
+                                    };
+                                }
+                            }
+                        }
+                    }
+
+                    const lead = await upsertLead(
+                        { phoneNumber: sanitizedPhone },
+                        { $set: setFields }
+                    );
+
+                    return { assignment, lead };
+                });
+
+                console.log(`[DT-Webhook][${reqId}] Done in ${Date.now() - startTime}ms`, {
+                    leadId: result?.lead?._id,
+                    agentName: result?.lead?.agentName,
+                    reason: result?.assignment?.reason,
+                });
+            } catch (error) {
+                console.error(`[DT-Webhook][${reqId}] Background error`, {
+                    message: error.message,
+                    stack: error.stack,
+                });
+            }
+        })();
+    });
+});
+
+
+
 router.post("/assign-lead-agent", async (req, res) => {
     const reqId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const startTime = Date.now();
@@ -2951,4 +3610,5 @@ module.exports = {
     pickNextAgentByRoundRobin,
     markRoundRobinSuccess,
     runInRoleQueue,
+    createOrAssignLeadOnly,
 };

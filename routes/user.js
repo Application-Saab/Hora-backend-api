@@ -23,6 +23,7 @@ const EventGuest = require("../models/event-guest");
 const EventMessage = require("../models/eventMessage");
 const ChatRoom = require("../models/eventChatRoom");
 const OrderModel = require("../models/order");
+const { createOrAssignLeadOnly } = require("./leads")
 
 router.post("/otp_generate_backup", async (req, res, next) => {
   const { phone } = req.body;
@@ -85,6 +86,43 @@ router.post("/otp_generate_backup", async (req, res, next) => {
   }
 });
 
+const shouldTriggerDtOwnerLead = ({
+  fromCapsule,
+  fromWonderland,
+  fromWonderlandInternational,
+}) =>
+  fromCapsule === true ||
+  fromWonderland === true ||
+  fromWonderlandInternational === true;
+
+const scheduleLeadAssignAfterResponse = (res, {
+  phone,
+  fromCapsule,
+  fromWonderland,
+  fromWonderlandInternational,
+}) => {
+  if (
+    !shouldTriggerDtOwnerLead({
+      fromCapsule,
+      fromWonderland,
+      fromWonderlandInternational,
+    })
+  ) {
+    return;
+  }
+
+  res.once("finish", () => {
+    setImmediate(() => {
+      createOrAssignLeadOnly({
+        customerPhone: phone,
+        role: "dtOwner",
+      }).catch((err) => {
+        console.error("[OTP-LeadAssign] Failed:", err?.message || err);
+      });
+    });
+  });
+};
+
 router.post("/otp_generate", async (req, res, next) => {
   const {
     phone,
@@ -105,6 +143,12 @@ router.post("/otp_generate", async (req, res, next) => {
   try {
     const user = await UserModel.findOne({ phone }); // Changed to `findOne` for efficiency
 
+    const flags = {
+      phone,
+      fromCapsule,
+      fromWonderland,
+      fromWonderlandInternational,
+    };
     const otp = commonFunction.OTP(); // Generate OTP
 
     if (user) {
@@ -128,6 +172,7 @@ router.post("/otp_generate", async (req, res, next) => {
         }
       }
 
+      scheduleLeadAssignAfterResponse(res, flags);
       return res.json({
         error: false,
         status: 200,
@@ -187,6 +232,7 @@ router.post("/otp_generate", async (req, res, next) => {
       // Save new user to the database
       await newUser.save();
 
+      scheduleLeadAssignAfterResponse(res, flags);
       return res.json({
         error: false,
         status: 200,

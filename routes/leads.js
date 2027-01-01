@@ -9,6 +9,7 @@ const Team = require("../models/team");
 const Attendance = require("../models/attendence");
 const User = require("../models/user");
 const LeadRotation = require("../models/leadsRotation");
+const UserModel = require("../models/user");
 const axios = require("axios");
 const {
     computePriority,
@@ -2358,6 +2359,7 @@ async function createOrAssignLeadOnly({ customerPhone, role = "dtOwner", fromCap
             // Save actual DoubleTick response agent
             setFields.agentName = verifiedAgent.name;
             setFields.agent_phone = verifiedAgent.phone;
+            setFields.assignedThroughApi = "/otp_generate";
 
             log("Saving verified DT agent in DB", setFields);
 

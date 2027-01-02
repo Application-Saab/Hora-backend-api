@@ -347,9 +347,9 @@ router.post('/user_signup', async (req, res, next) => {
         } = req.body;
 
         // Check if user already exists
-        const existingUser = await UserModel.find({ phone, role });
+      const existingUser = await UserModel.findOne({ phone, role }).lean();
 
-        if (existingUser.length > 0) {
+        if (existingUser) {
             return res.json({
                 error: true,
                 status: 503,
@@ -383,6 +383,12 @@ router.post('/user_signup', async (req, res, next) => {
     });
 
     const savedUser = await newUser.save();
+
+      return res.status(201).json({
+        error: false,
+        message: "User created successfully",
+        dataToSave: savedUser
+      });
 
     } catch (error) {
       next(error);
@@ -678,16 +684,26 @@ router.post("/adminOrderList", async (req, res, next) => {
 
     // Build the query object
     const finder = { status: { $ne: 2 } };
-
-    if (emergencyOrderStatus === "lostOrders") {
-      finder.isEmergencyOrder = true;
+    if (
+      emergencyOrderStatus === "lostOrders" ||
+      emergencyOrderStatus === "normalLostOrders"
+    ) {
       finder.order_status = 6;
       finder.status = 0;
-      finder.processedBy = {
-        $not: {
-          $elemMatch: { action: "yes" }
-        }
-      };
+      
+
+      if (emergencyOrderStatus === "lostOrders") {
+        finder.isEmergencyOrder = true;
+
+        finder.processedBy = {
+          $not: {
+            $elemMatch: { action: "yes" }
+          }
+        };
+      }
+      else if(emergencyOrderStatus === "normalLostOrders"){
+        finder.isEmergencyOrder = false;
+      }
     }
 
     if (order_id) finder.order_id = order_id;
@@ -698,8 +714,13 @@ router.post("/adminOrderList", async (req, res, next) => {
     } else if (type) {
       finder.type = type;
     }
-    if (order_status) finder.order_status = order_status;
-    if (status) finder.status = status;
+    if (
+      emergencyOrderStatus !== "lostOrders" &&
+      emergencyOrderStatus !== "normalLostOrders"
+    ) {
+      if (order_status) finder.order_status = order_status;
+      if (status) finder.status = status;
+    }
     if (phone_no) finder.phone_no = phone_no;
     if (order_taken_by) finder.order_taken_by = order_taken_by;
     if (online_phone_no) finder.online_phone_no = online_phone_no;
@@ -778,7 +799,10 @@ router.post("/adminOrderList", async (req, res, next) => {
     const basePipeline = [{ $match: finder }];
 
 
-    if (emergencyOrderStatus === "lostOrders") {
+    if (
+      emergencyOrderStatus === "lostOrders" ||
+      emergencyOrderStatus === "normalLostOrders"
+    ) {
       basePipeline.push(
         {
           $lookup: {
@@ -802,20 +826,38 @@ router.post("/adminOrderList", async (req, res, next) => {
                         $eq: ["$order_date", "$$orderDate"]
                       },
                       { $eq: ["$type", "$$orderType"] },
+
+                      {
+                        $or: [
+                          {
+                            $eq: [
+                              { $ifNull: ["$isEmergencyOrder", false] },
+                              false
+                            ]
+                          },
+                          {
+                            $and: [
+                              { $eq: ["$isEmergencyOrder", true] },
+                              { $eq: ["$isPaymentDone", true] }
+                            ]
+                          }
+                        ]
+                      },
                       // {
                       //   $eq: [
                       //     { $ifNull: ["$isEmergencyOrder", false] },
                       //     false
                       //   ]
                       // }
-                      { $ne: ["$_id", "$$currentOrderId"] },
-                      {
-                        $eq: [
-                          { $ifNull: ["$isEmergencyOrder", false] },
-                          false
-                        ]
-                      }
-                      // { $ne: ["$status", 2] },
+                      ...(emergencyOrderStatus === "lostOrders"
+                        ? [{
+                          $eq: [
+                            { $ifNull: ["$isEmergencyOrder", false] },
+                            false
+                          ]
+                        }]
+                        : []),
+                      { $ne: ["$status", 0] },
                     ],
                   },
                 },
@@ -949,7 +991,11 @@ router.post("/adminOrderList", async (req, res, next) => {
     ]);
 
     let totalorder;
-    if (useDriveFilter || emergencyOrderStatus === "lostOrders") {
+    if (
+      useDriveFilter ||
+      emergencyOrderStatus === "lostOrders" ||
+      emergencyOrderStatus === "normalLostOrders"
+    ) {
       const countResult = await orderModel.aggregate([
         ...basePipeline,
         { $count: "total" },

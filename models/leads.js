@@ -24,19 +24,22 @@ const leadSchema = new mongoose.Schema(
         eventDate: {
             type: String,
         },
-        orderSummary:{
-            type:String,
+        orderSummary: {
+            type: String,
         },
-        eventDetails:{
-            type:String,
+        eventDetails: {
+            type: String,
         },
         agent_phone: { type: String },
-        funnelStage : { type: String },
+        funnelStage: { type: String },
         event_date_at: { type: Date, default: null },
         event_details_at: { type: Date, default: null },
         order_summary_at: { type: Date, default: null },
         callback_requested_at: { type: Date, default: null },
         leadType: { type: String, default: "" },
+        assignedAt: { type: Date, default: null },
+        assignmentReason: { type: String, default: null},
+        assignedThroughApi: {type:String, default:""},
     },
     {
         timestamps: true,

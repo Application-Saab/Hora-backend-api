@@ -177,7 +177,7 @@ async function runSupplierPerformance() {
           order_status: { $in: [3, 6] },
           $or: [
             { userReviewRatingArray: { $exists: true, $ne: [] } },
-            { reviewStatus: { $exists: true, $ne: null } }
+            { reviewStatus: { $in: ["positive", "negative"] } }
           ]
         })
         .sort({ createdAt: -1 }) // newest order
@@ -1028,6 +1028,7 @@ const specializationRoutes = require("./routes/specialization");
 const ErrorLogRoutes = require("./routes/error-log")
 const pinCodes = require("./routes/serviceabilityPincodes")
 const venueSuggestion = require("./routes/venue-suggestion")
+const cities = require("./routes/cities")
 let passportAuth = require("./store/passportAuth").passportAuth;
 
 app.get("/api/check-token-health", passportAuth, async (req, res) => {
@@ -1083,6 +1084,7 @@ app.use("/api/pincode", pinCodes)
 app.use("/api/venue-suggestion", venueSuggestion)
 app.use("/api/error-log", ErrorLogRoutes.router);
 app.use("/api/invoices", InvoiceRoutes);
+app.use("/api/cities", cities);
 const notificationFunction = require("./store/notifications");
 const UserModel = require("./models/user");
 

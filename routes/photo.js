@@ -948,11 +948,35 @@ router.put(
 // Get all templates (limited fields)
 router.get("/templates", async (req, res, next) => {
   try {
-    const templates = await TemplateMaster.find(
-      {},
-      "_id webpUrl isDisabled category configs templateSize",
-    ).sort({ createdAt: -1 });
-    res.status(200).json({ templates });
+    const { category, page, limit } = req.query;
+    const paginate = Boolean(page && limit);
+    const filter = {};
+
+    if (category) {
+      // capital / aage-peeche space ka fark na pade
+      const safe = String(category).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      filter.category = { $regex: `^\\s*${safe}\\s*$`, $options: "i" };
+    }
+
+    let query;
+    if (paginate) {
+      filter.isDisabled = { $ne: true };
+      const pageNumber = Math.max(1, parseInt(page, 10) || 1);
+      const limitNumber = Math.min(50, Math.max(1, parseInt(limit, 10) || 6));
+
+      query = TemplateMaster.find(filter)
+        .select("-configs.jsCode -configs.cssCode") // list me bhaari code nahi chahiye
+        .sort({ createdAt: -1, _id: -1 }) // _id: pages me repeat / skip na ho
+        .skip((pageNumber - 1) * limitNumber)
+        .limit(limitNumber);
+    } else {
+      query = TemplateMaster.find(
+        filter,
+        "_id webpUrl isDisabled category configs templateSize",
+      ).sort({ createdAt: -1 });
+    }
+
+    res.status(200).json({ templates: await query.lean() });
   } catch (error) {
     console.error("Error fetching templates:", error);
     error.isPublic = true;

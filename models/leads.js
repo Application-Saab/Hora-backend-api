@@ -40,6 +40,10 @@ const leadSchema = new mongoose.Schema(
         assignedAt: { type: Date, default: null },
         assignmentReason: { type: String, default: null},
         assignedThroughApi: {type:String, default:""},
+        isScriptLeads: {
+            type: Boolean,
+            default: false
+        },
     },
     {
         timestamps: true,
